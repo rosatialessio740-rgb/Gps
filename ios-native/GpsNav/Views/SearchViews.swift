@@ -10,14 +10,26 @@ struct SearchChrome: View {
         VStack(spacing: 10) {
             searchField
             if model.searchExpanded {
+                shortcutRow
                 SearchResultsPanel()
             } else if model.phase == .browsing {
                 shortcutRow
             }
         }
         .padding(.horizontal, 14)
+        .keyboardDoneToolbar()
         .onChange(of: model.searchExpanded) { _, expanded in
-            searchFocused = expanded
+            if expanded {
+                searchFocused = true
+            } else {
+                searchFocused = false
+                Keyboard.dismiss()
+            }
+        }
+        .onChange(of: searchFocused) { _, focused in
+            if focused {
+                model.expandSearch()
+            }
         }
     }
 
@@ -38,26 +50,42 @@ struct SearchChrome: View {
             .textInputAutocapitalization(.words)
             .disableAutocorrection(true)
             .submitLabel(.search)
-            .onSubmit { model.submitSearch() }
-            .onTapGesture { model.expandSearch() }
+            .onSubmit {
+                model.submitSearch()
+                searchFocused = false
+                Keyboard.dismiss()
+            }
 
             if !model.searchService.query.isEmpty {
                 Button {
+                    Keyboard.dismiss()
                     model.searchService.updateQuery("")
                     model.categoryResults = []
+                    searchFocused = true
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
                 .accessibilityLabel("Cancella")
             }
 
-            if model.searchExpanded {
+            if model.searchExpanded || searchFocused {
+                Button("Fine") {
+                    searchFocused = false
+                    Keyboard.dismiss()
+                }
+                .font(.subheadline.weight(.semibold))
+                .buttonStyle(.plain)
+
                 Button("Annulla") {
                     searchFocused = false
                     model.collapseSearch()
                 }
                 .font(.subheadline.weight(.semibold))
+                .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 14)
@@ -65,18 +93,19 @@ struct SearchChrome: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Color.white.opacity(0.28), lineWidth: 0.8))
         .shadow(color: .black.opacity(0.14), radius: 12, y: 4)
-        .contentShape(Capsule())
-        .onTapGesture {
-            model.expandSearch()
-            searchFocused = true
-        }
     }
 
     private var shortcutRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                FavoriteChip(title: "Casa", symbol: "house.fill", tint: .indigo) { model.openFavorite(.home) }
-                FavoriteChip(title: "Lavoro", symbol: "briefcase.fill", tint: .teal) { model.openFavorite(.work) }
+                FavoriteChip(title: "Casa", symbol: "house.fill", tint: .indigo) {
+                    Keyboard.dismiss()
+                    model.openFavorite(.home)
+                }
+                FavoriteChip(title: "Lavoro", symbol: "briefcase.fill", tint: .teal) {
+                    Keyboard.dismiss()
+                    model.openFavorite(.work)
+                }
                 ForEach(SearchCategory.allCases) { category in
                     FavoriteChip(title: category.title, symbol: category.symbolName, tint: category.tint) {
                         model.searchCategory(category)
@@ -85,6 +114,7 @@ struct SearchChrome: View {
             }
             .padding(.horizontal, 2)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -106,6 +136,7 @@ struct FavoriteChip: View {
             .padding(.vertical, 9)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 0.7))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -133,7 +164,7 @@ struct SearchResultsPanel: View {
 
                 if !model.categoryResults.isEmpty {
                     ForEach(model.categoryResults) { place in
-                        resultButton(place: place, symbol: "mappin.circle.fill")
+                        resultRow(place: place, symbol: "mappin.circle.fill")
                     }
                 } else if !model.searchService.suggestions.isEmpty {
                     ForEach(model.searchService.suggestions) { suggestion in
@@ -144,9 +175,12 @@ struct SearchResultsPanel: View {
                                 title: suggestion.title,
                                 subtitle: suggestion.subtitle,
                                 symbol: suggestion.symbolName,
-                                distance: nil
+                                distance: nil,
+                                eta: nil
                             )
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         Divider().padding(.leading, 50)
                     }
                 } else if model.searchService.query.isEmpty {
@@ -159,7 +193,8 @@ struct SearchResultsPanel: View {
                 }
             }
         }
-        .frame(maxHeight: 390)
+        .scrollDismissesKeyboard(.interactively)
+        .frame(maxHeight: 360)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)
@@ -179,6 +214,7 @@ struct SearchResultsPanel: View {
             sectionTitle("Preferiti")
             ForEach(model.favorites) { place in
                 savedRow(place, symbol: place.kind == .home ? "house.fill" : place.kind == .work ? "briefcase.fill" : "star.fill") {
+                    Keyboard.dismiss()
                     model.removeFavorite(place)
                 }
             }
@@ -187,6 +223,7 @@ struct SearchResultsPanel: View {
             sectionTitle("Recenti")
             ForEach(model.recents) { place in
                 savedRow(place, symbol: "clock.fill") {
+                    Keyboard.dismiss()
                     model.removeRecent(place)
                 }
             }
@@ -202,50 +239,57 @@ struct SearchResultsPanel: View {
     }
 
     private func savedRow(_ place: SavedPlace, symbol: String, onDelete: @escaping () -> Void) -> some View {
-        HStack {
+        resultRow(place: PlaceSelection(saved: place), symbol: symbol, onDelete: onDelete)
+    }
+
+    private func resultRow(place: PlaceSelection, symbol: String, onDelete: (() -> Void)? = nil) -> some View {
+        HStack(spacing: 4) {
             Button {
-                model.present(PlaceSelection(saved: place))
+                model.present(place)
             } label: {
                 PlaceRow(
                     title: place.name,
                     subtitle: place.subtitle,
                     symbol: symbol,
-                    distance: distanceText(for: place.coordinate)
+                    distance: distanceText(for: place.coordinate),
+                    eta: etaText(for: place.coordinate)
                 )
+                .contentShape(Rectangle())
             }
-            Button {
-                model.navigateDirectly(to: PlaceSelection(saved: place))
-            } label: {
-                Image(systemName: "arrow.triangle.turn.up.right.diamond.fill")
-                    .foregroundStyle(.blue)
-                    .padding(.trailing, 8)
+            .buttonStyle(.plain)
+
+            Button("Vai") {
+                model.navigateDirectly(to: place)
             }
-            .accessibilityLabel("Indicazioni")
-            Button(action: onDelete) {
-                Image(systemName: "trash")
-                    .foregroundStyle(.secondary)
-                    .padding(.trailing, 12)
+            .font(.caption.weight(.bold))
+            .buttonStyle(.borderedProminent)
+            .padding(.trailing, onDelete == nil ? 10 : 4)
+
+            if let onDelete {
+                Button(action: onDelete) {
+                    Image(systemName: "trash")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.trailing, 8)
+                .accessibilityLabel("Rimuovi")
             }
-            .accessibilityLabel("Rimuovi")
         }
     }
 
-    private func resultButton(place: PlaceSelection, symbol: String) -> some View {
-        Button {
-            model.present(place)
-        } label: {
-            PlaceRow(
-                title: place.name,
-                subtitle: place.subtitle,
-                symbol: symbol,
-                distance: distanceText(for: place.coordinate)
-            )
-        }
+    private func distanceMeters(for coordinate: CLLocationCoordinate2D) -> CLLocationDistance? {
+        guard let location = model.currentLocation else { return nil }
+        return location.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude))
     }
 
     private func distanceText(for coordinate: CLLocationCoordinate2D) -> String? {
-        guard let location = model.currentLocation else { return nil }
-        return Formatters.distance(location.distance(from: CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)))
+        distanceMeters(for: coordinate).map(Formatters.distance)
+    }
+
+    private func etaText(for coordinate: CLLocationCoordinate2D) -> String? {
+        distanceMeters(for: coordinate).map(Formatters.estimatedDriveTime)
     }
 }
 
@@ -254,6 +298,7 @@ struct PlaceRow: View {
     let subtitle: String
     let symbol: String
     var distance: String?
+    var eta: String?
 
     var body: some View {
         HStack(spacing: 12) {
@@ -273,10 +318,17 @@ struct PlaceRow: View {
                 }
             }
             Spacer()
-            if let distance {
-                Text(distance)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+            VStack(alignment: .trailing, spacing: 2) {
+                if let distance {
+                    Text(distance)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                if let eta {
+                    Text(eta)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
+                }
             }
         }
         .padding(.horizontal, 14)
@@ -290,54 +342,73 @@ struct PlaceDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                Text(place.name)
-                    .font(.title2.bold())
-                Text(place.subtitle)
-                    .foregroundStyle(.secondary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(place.name)
+                        .font(.title2.bold())
+                    Text(place.subtitle)
+                        .foregroundStyle(.secondary)
 
-                if let location = model.currentLocation {
-                    Label(
-                        Formatters.distance(location.distance(from: CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude))),
-                        systemImage: "location.fill"
-                    )
-                    .font(.subheadline.weight(.semibold))
-                }
-
-                HStack {
-                    Button {
-                        model.toggleFavorite(place)
-                    } label: {
-                        Label(model.isFavorite(place) ? "Preferito" : "Salva", systemImage: model.isFavorite(place) ? "star.fill" : "star")
+                    if let location = model.currentLocation {
+                        let meters = location.distance(from: CLLocation(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude))
+                        HStack(spacing: 10) {
+                            Label(Formatters.distance(meters), systemImage: "location.fill")
+                            Label(Formatters.estimatedDriveTime(for: meters), systemImage: "clock.fill")
+                        }
+                        .font(.subheadline.weight(.semibold))
                     }
-                    .buttonStyle(.bordered)
 
-                    Button("Casa") { model.saveSpecialFavorite(place, kind: .home) }
+                    HStack {
+                        Button {
+                            model.toggleFavorite(place)
+                        } label: {
+                            Label(model.isFavorite(place) ? "Preferito" : "Salva", systemImage: model.isFavorite(place) ? "star.fill" : "star")
+                        }
                         .buttonStyle(.bordered)
-                    Button("Lavoro") { model.saveSpecialFavorite(place, kind: .work) }
+
+                        Button("Casa") { model.saveSpecialFavorite(place, kind: .home) }
+                            .buttonStyle(.bordered)
+                        Button("Lavoro") { model.saveSpecialFavorite(place, kind: .work) }
+                            .buttonStyle(.bordered)
+                    }
+
+                    HStack(spacing: 10) {
+                        Button {
+                            model.requestDirections(to: place)
+                        } label: {
+                            Text("Indicazioni")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
                         .buttonStyle(.bordered)
-                }
 
-                Button {
-                    model.requestDirections(to: place)
-                } label: {
-                    Text("Indicazioni")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                        Button {
+                            model.navigateDirectly(to: place)
+                        } label: {
+                            Text("Vai")
+                                .font(.headline)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-
-                Spacer()
+                .padding(20)
             }
-            .padding(20)
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Luogo")
             .navigationBarTitleDisplayMode(.inline)
+            .keyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Chiudi") { model.showPlaceSheet = false }
+                    Button("Chiudi") {
+                        Keyboard.dismiss()
+                        model.showPlaceSheet = false
+                    }
                 }
             }
         }
+        .presentationDetents([.medium, .large])
     }
 }

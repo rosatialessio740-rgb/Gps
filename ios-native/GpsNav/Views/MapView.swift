@@ -25,6 +25,10 @@ struct MapView: UIViewRepresentable {
         longPress.minimumPressDuration = 0.55
         mapView.addGestureRecognizer(longPress)
 
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleMapTap(_:)))
+        tap.cancelsTouchesInView = false
+        mapView.addGestureRecognizer(tap)
+
         context.coordinator.mapView = mapView
         context.coordinator.applyStyle(on: mapView, model: model)
         return mapView
@@ -75,7 +79,15 @@ struct MapView: UIViewRepresentable {
             let point = gesture.location(in: mapView)
             let coordinate = mapView.convert(point, toCoordinateFrom: mapView)
             Task { @MainActor in
+                Keyboard.dismiss()
                 self.model.handleLongPress(coordinate)
+            }
+        }
+
+        @objc func handleMapTap(_ gesture: UITapGestureRecognizer) {
+            guard gesture.state == .ended else { return }
+            Task { @MainActor in
+                self.model.handleMapTap()
             }
         }
 
@@ -128,12 +140,9 @@ struct MapView: UIViewRepresentable {
             if annotation is MKUserLocation { return nil }
 
             if let destination = annotation as? DestinationAnnotation {
-                let view = mapView.dequeueReusableAnnotationView(withIdentifier: "destination") as? MKMarkerAnnotationView
-                    ?? MKMarkerAnnotationView(annotation: destination, reuseIdentifier: "destination")
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: "destination") as? DestinationAnnotationView
+                    ?? DestinationAnnotationView(annotation: destination, reuseIdentifier: "destination")
                 view.annotation = destination
-                view.markerTintColor = UIColor(red: 0.90, green: 0.18, blue: 0.22, alpha: 1)
-                view.glyphImage = UIImage(systemName: "flag.fill")
-                view.canShowCallout = true
                 return view
             }
 
@@ -308,14 +317,19 @@ struct MapView: UIViewRepresentable {
             lastCameraEpoch = model.cameraEpoch
             guard let location = model.currentLocation else { return }
 
+            let navigating = model.phase == .navigating
+            let speed = max(0, model.currentSpeedMps)
+            let followDistance = navigating ? min(1180, max(460, 430 + speed * 16)) : 1200
+            let headingDistance = navigating ? min(980, max(380, 360 + speed * 14)) : 900
+
             switch model.followMode {
             case .free:
                 break
             case .follow:
                 let camera = MKMapCamera(
                     lookingAtCenter: location.coordinate,
-                    fromDistance: model.phase == .navigating ? 900 : 1200,
-                    pitch: model.phase == .navigating ? 45 : 0,
+                    fromDistance: followDistance,
+                    pitch: navigating ? 42 : 0,
                     heading: 0
                 )
                 mapView.setCamera(camera, animated: true)
@@ -323,8 +337,8 @@ struct MapView: UIViewRepresentable {
                 let heading = model.currentHeading ?? mapView.camera.heading
                 let camera = MKMapCamera(
                     lookingAtCenter: location.coordinate,
-                    fromDistance: model.phase == .navigating ? 620 : 900,
-                    pitch: 58,
+                    fromDistance: headingDistance,
+                    pitch: navigating ? 58 : 48,
                     heading: heading
                 )
                 mapView.setCamera(camera, animated: true)
@@ -384,6 +398,38 @@ struct MapView: UIViewRepresentable {
             let badges = model.routes.map { "\($0.id)-\($0.durationText)" }.joined(separator: ",")
             return "\(destination)|\(cameras)|\(reports)|\(results)|\(badges)|\(model.overlayEpoch)|\(model.searchExpanded)"
         }
+    }
+}
+
+final class DestinationAnnotationView: MKAnnotationView {
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        frame = CGRect(x: 0, y: 0, width: 42, height: 52)
+        centerOffset = CGPoint(x: 0, y: -22)
+        backgroundColor = .clear
+        canShowCallout = true
+
+        let pin = UIView(frame: CGRect(x: 3, y: 0, width: 36, height: 36))
+        pin.backgroundColor = UIColor(red: 0.90, green: 0.18, blue: 0.22, alpha: 1)
+        pin.layer.cornerRadius = 18
+        pin.layer.borderColor = UIColor.white.cgColor
+        pin.layer.borderWidth = 2
+        addSubview(pin)
+
+        let icon = UIImageView(image: UIImage(systemName: "flag.checkered"))
+        icon.tintColor = .white
+        icon.contentMode = .scaleAspectFit
+        icon.frame = CGRect(x: 8, y: 8, width: 20, height: 20)
+        pin.addSubview(icon)
+
+        let stem = UIView(frame: CGRect(x: 19, y: 34, width: 4, height: 14))
+        stem.backgroundColor = UIColor(red: 0.90, green: 0.18, blue: 0.22, alpha: 1)
+        stem.layer.cornerRadius = 2
+        addSubview(stem)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }
 

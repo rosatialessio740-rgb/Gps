@@ -54,4 +54,8 @@ enum Formatters {
         let sign = meters > 0 ? "+" : "-"
         return sign + distance(abs(meters))
     }
+
+    static func estimatedDriveTime(for distance: CLLocationDistance) -> String {
+        duration(max(60, distance / 11.1))
+    }
 }

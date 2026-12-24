@@ -86,9 +86,14 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Impostazioni")
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Fine") { dismiss() }
+                    Button("Fine") {
+                        Keyboard.dismiss()
+                        dismiss()
+                    }
                 }
             }
         }
@@ -113,9 +118,14 @@ struct ReportPickerSheet: View {
                 .padding()
             }
             .navigationTitle("Segnala")
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Chiudi") { model.showReportPicker = false }
+                    Button("Chiudi") {
+                        Keyboard.dismiss()
+                        model.showReportPicker = false
+                    }
                 }
             }
         }
@@ -128,6 +138,7 @@ struct ReportPickerSheet: View {
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(kinds) { kind in
                     Button {
+                        Keyboard.dismiss()
                         model.submitReport(kind)
                     } label: {
                         VStack(spacing: 8) {

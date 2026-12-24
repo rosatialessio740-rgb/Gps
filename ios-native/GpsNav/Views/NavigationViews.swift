@@ -134,6 +134,7 @@ struct RoutePreviewCard: View {
                     .font(.headline)
                 Spacer()
                 Button("Chiudi") {
+                    Keyboard.dismiss()
                     model.phase = .browsing
                     model.routes = []
                     model.overviewMode = false
@@ -322,7 +323,10 @@ struct TripSummarySheet: View {
                 summaryTile("Vel. media", Formatters.speed(summary.averageSpeedMps, unit: model.settings.speedUnit))
             }
 
-            Button("Chiudi") { model.dismissTripSummary() }
+            Button("Chiudi") {
+                Keyboard.dismiss()
+                model.dismissTripSummary()
+            }
                 .buttonStyle(.borderedProminent)
         }
         .padding(24)
@@ -378,9 +382,14 @@ struct AlternativesSheet: View {
                 }
             }
             .navigationTitle("Percorsi alternativi")
+            .scrollDismissesKeyboard(.interactively)
+            .keyboardDoneToolbar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Chiudi") { model.showAlternativesSheet = false }
+                    Button("Chiudi") {
+                        Keyboard.dismiss()
+                        model.showAlternativesSheet = false
+                    }
                 }
             }
         }

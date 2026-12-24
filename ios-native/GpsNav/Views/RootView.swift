@@ -30,6 +30,7 @@ struct RootView: View {
 
                 if let offer = model.fasterRouteOffer, model.phase == .navigating {
                     Button {
+                        Keyboard.dismiss()
                         model.acceptFasterRoute()
                     } label: {
                         Text("Percorso più veloce · \(offer.durationText)")
@@ -57,6 +58,7 @@ struct RootView: View {
             .padding(.top, 8)
             .animation(.spring(response: 0.35, dampingFraction: 0.86), value: model.proximityAlert?.id)
         }
+        .keyboardDoneToolbar()
         .sheet(isPresented: $model.showPlaceSheet) {
             if let place = model.selectedPlace {
                 PlaceDetailSheet(place: place)
@@ -119,6 +121,7 @@ struct RootView: View {
             if model.phase != .navigating {
                 VStack(spacing: 12) {
                     RoundMapButton(symbol: model.followMode.symbolName, tint: .blue, label: model.followMode.accessibilityLabel) {
+                        Keyboard.dismiss()
                         if model.followMode == .free {
                             model.recenter()
                         } else {
@@ -130,18 +133,21 @@ struct RootView: View {
                         tint: .indigo,
                         label: "Camera 2D o 3D"
                     ) {
+                        Keyboard.dismiss()
                         model.followMode = model.followMode == .heading ? .follow : .heading
                         model.cameraEpoch += 1
                     }
                     Menu {
                         ForEach(MapStyleOption.allCases) { style in
                             Button(style.title) {
+                                Keyboard.dismiss()
                                 model.updateSettings { $0.mapStyle = style }
                             }
                         }
                         Divider()
                         ForEach(AppearanceOverride.allCases) { appearance in
                             Button(appearance.title) {
+                                Keyboard.dismiss()
                                 model.updateSettings { $0.appearance = appearance }
                             }
                         }
@@ -155,9 +161,11 @@ struct RootView: View {
                     }
                     .accessibilityLabel("Stile mappa")
                     RoundMapButton(symbol: "gearshape.fill", tint: .gray, label: "Impostazioni") {
+                        Keyboard.dismiss()
                         model.showSettings = true
                     }
                     Button {
+                        Keyboard.dismiss()
                         model.showReportPicker = true
                     } label: {
                         VStack(spacing: 2) {
@@ -199,7 +207,9 @@ struct RoundMapButton: View {
                 .frame(width: 48, height: 48)
                 .background(tint.gradient, in: Circle())
                 .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+                .contentShape(Circle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 }

@@ -173,13 +173,23 @@ final class AppModel: ObservableObject {
     }
 
     func collapseSearch() {
+        Keyboard.dismiss()
         searchExpanded = false
         searchService.updateQuery("")
         categoryResults = []
         overlayEpoch += 1
     }
 
+    func handleMapTap() {
+        Keyboard.dismiss()
+        if searchExpanded {
+            collapseSearch()
+        }
+    }
+
     func selectSuggestion(_ suggestion: SearchSuggestion) {
+        Keyboard.dismiss()
+        Haptics.tap()
         Task {
             if let place = await searchService.resolve(suggestion) {
                 present(place)
@@ -190,6 +200,7 @@ final class AppModel: ObservableObject {
     }
 
     func submitSearch() {
+        Keyboard.dismiss()
         Task {
             searchExpanded = true
             categoryResults = await searchService.search(query: searchService.query)
@@ -201,6 +212,8 @@ final class AppModel: ObservableObject {
     }
 
     func searchCategory(_ category: SearchCategory) {
+        Keyboard.dismiss()
+        Haptics.tap()
         Task {
             searchExpanded = true
             searchService.updateQuery("")
@@ -220,6 +233,7 @@ final class AppModel: ObservableObject {
     }
 
     func present(_ place: PlaceSelection) {
+        Keyboard.dismiss()
         selectedPlace = place
         showPlaceSheet = true
         searchExpanded = false
@@ -229,11 +243,18 @@ final class AppModel: ObservableObject {
     }
 
     func navigateDirectly(to place: PlaceSelection) {
+        Keyboard.dismiss()
+        Haptics.select()
         selectedPlace = place
         showPlaceSheet = false
         searchExpanded = false
         rememberRecent(place)
-        Task { await calculateRoutes(to: place) }
+        Task {
+            await calculateRoutes(to: place)
+            if !routes.isEmpty {
+                startNavigation()
+            }
+        }
     }
 
     func handleLongPress(_ coordinate: CLLocationCoordinate2D) {
@@ -354,6 +375,7 @@ final class AppModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = true
         locationService.setNavigating(true)
         voiceService.prepareSession()
+        Haptics.success()
         updateManeuver()
         speakGuidance(start: true)
         if settings.simulationMode {
@@ -417,6 +439,7 @@ final class AppModel: ObservableObject {
         reportStore.add(kind: kind, coordinate: coordinate)
         showReportPicker = false
         overlayEpoch += 1
+        Haptics.success()
         statusMessage = "Segnalazione inviata: \(kind.title)"
     }
 
@@ -810,6 +833,7 @@ final class AppModel: ObservableObject {
             )
             if !spokenHazards.contains(best.id) {
                 spokenHazards.insert(best.id)
+                Haptics.warning()
                 if settings.audioMode.allowsAlerts {
                     voiceService.playAlertSound()
                     if settings.audioMode != .muted {

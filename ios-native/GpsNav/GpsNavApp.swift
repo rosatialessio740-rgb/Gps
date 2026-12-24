@@ -6,12 +6,16 @@ struct GpsNavApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environmentObject(model)
-                .preferredColorScheme(model.settings.appearance.colorScheme)
-                .onAppear {
-                    model.start()
-                }
+            NavigationStack {
+                RootView()
+                    .toolbar(.hidden, for: .navigationBar)
+            }
+            .environmentObject(model)
+            .preferredColorScheme(model.settings.appearance.colorScheme)
+            .keyboardDoneToolbar()
+            .onAppear {
+                model.start()
+            }
         }
     }
 }
