@@ -46,6 +46,40 @@ struct SettingsView: View {
                     ))
                 }
 
+                Section("Voce di guida") {
+                    Picker("Stile", selection: Binding(
+                        get: { model.settings.voiceStyle },
+                        set: { value in model.updateSettings { $0.voiceStyle = value } }
+                    )) {
+                        ForEach(VoiceStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+
+                    Picker("Voce", selection: Binding(
+                        get: { model.settings.voiceIdentifier ?? "" },
+                        set: { value in
+                            model.updateSettings { $0.voiceIdentifier = value.isEmpty ? nil : value }
+                        }
+                    )) {
+                        Text("Auto (Migliore)").tag("")
+                        ForEach(model.voiceService.italianVoices()) { voice in
+                            Text("\(voice.name) · \(voice.qualityTitle)").tag(voice.id)
+                        }
+                    }
+
+                    Button("Prova voce") {
+                        model.voiceService.apply(settings: model.settings)
+                        model.voiceService.preview()
+                    }
+
+                    if !model.voiceService.hasHighQualityItalianVoice() {
+                        Text("Per una voce più calda e naturale, scarica Federica o Alice in Impostazioni > Accessibilità > Contenuto letto ad alta voce > Voci > Italiano, scegliendo Avanzata o Premium.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("Mappa") {
                     Picker("Stile mappa", selection: Binding(
                         get: { model.settings.mapStyle },

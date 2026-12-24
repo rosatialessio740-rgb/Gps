@@ -418,8 +418,28 @@ struct AppSettings: Codable, Equatable {
     var appearance: AppearanceOverride = .system
     var loadOSMCameras: Bool = true
     var simulationMode: Bool = false
+    var voiceIdentifier: String? = nil
+    var voiceStyle: VoiceStyle = .relaxing
 
     static let alertDistanceOptions = [300, 500, 800, 1000]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        speedUnit = try container.decodeIfPresent(SpeedUnit.self, forKey: .speedUnit) ?? .kmh
+        voiceGuidanceEnabled = try container.decodeIfPresent(Bool.self, forKey: .voiceGuidanceEnabled) ?? true
+        audioMode = try container.decodeIfPresent(AudioMode.self, forKey: .audioMode) ?? .voice
+        alertDistanceMeters = try container.decodeIfPresent(Int.self, forKey: .alertDistanceMeters) ?? 500
+        avoidTolls = try container.decodeIfPresent(Bool.self, forKey: .avoidTolls) ?? false
+        avoidHighways = try container.decodeIfPresent(Bool.self, forKey: .avoidHighways) ?? false
+        mapStyle = try container.decodeIfPresent(MapStyleOption.self, forKey: .mapStyle) ?? .standard
+        appearance = try container.decodeIfPresent(AppearanceOverride.self, forKey: .appearance) ?? .system
+        loadOSMCameras = try container.decodeIfPresent(Bool.self, forKey: .loadOSMCameras) ?? true
+        simulationMode = try container.decodeIfPresent(Bool.self, forKey: .simulationMode) ?? false
+        voiceIdentifier = try container.decodeIfPresent(String.self, forKey: .voiceIdentifier)
+        voiceStyle = try container.decodeIfPresent(VoiceStyle.self, forKey: .voiceStyle) ?? .relaxing
+    }
 }
 
 enum SearchCategory: String, CaseIterable, Identifiable {

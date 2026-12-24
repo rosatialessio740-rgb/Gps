@@ -123,6 +123,7 @@ final class AppModel: ObservableObject {
         favorites = Persistence.loadFavorites()
         recents = Persistence.loadRecents()
         cameras = cameraService.cachedCameras()
+        voiceService.apply(settings: settings)
     }
 
     func start() {
@@ -140,6 +141,7 @@ final class AppModel: ObservableObject {
     func updateSettings(_ mutate: (inout AppSettings) -> Void) {
         mutate(&settings)
         Persistence.saveSettings(settings)
+        voiceService.apply(settings: settings)
         if settings.loadOSMCameras {
             Task { await refreshCameras(force: false) }
         } else {
@@ -408,7 +410,7 @@ final class AppModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = false
         locationService.setNavigating(false)
         if arrived {
-            voiceService.speak("Sei arrivato a destinazione.", interrupt: true)
+            voiceService.speak("Hai raggiunto la destinazione. Buon arrivo.", interrupt: true)
         }
         voiceService.deactivateSession()
         navigationRoute = nil
@@ -607,7 +609,7 @@ final class AppModel: ObservableObject {
     private func reroute(from coordinate: CLLocationCoordinate2D) async {
         guard let place = selectedPlace else { return }
         isRerouting = true
-        voiceService.speak("Ricalcolo del percorso.", interrupt: true)
+        voiceService.speak("Ricalcolo il percorso più veloce.", interrupt: true)
         do {
             let destination = place.mapItem ?? MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
             destination.name = place.name
@@ -720,7 +722,7 @@ final class AppModel: ObservableObject {
     private func speakGuidance(start: Bool) {
         guard settings.audioMode.allowsVoice, settings.voiceGuidanceEnabled, let maneuver else { return }
         if start {
-            voiceService.speak("Navigazione avviata. \(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction).", interrupt: true)
+            voiceService.speak("Navigazione avviata. \(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)", interrupt: true)
         }
     }
 
@@ -731,17 +733,17 @@ final class AppModel: ObservableObject {
             let key = "\(currentStepIndex)-\(Int(threshold))"
             if !announcedManeuverKeys.contains(key) {
                 announcedManeuverKeys.insert(key)
-                voiceService.speak("\(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction).")
+                voiceService.speak("\(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)")
             }
         }
     }
 
     private func spokenDistance(_ meters: CLLocationDistance) -> String {
         if meters < 1000 {
-            return "tra \(Int((meters / 10).rounded() * 10)) metri"
+            return "Tra \(Int((meters / 10).rounded() * 10)) metri"
         }
         let km = meters / 1000
-        return String(format: "tra %.1f chilometri", km).replacingOccurrences(of: ".", with: ",")
+        return String(format: "Tra %.1f chilometri", km).replacingOccurrences(of: ".", with: ",")
     }
 
     private func startSimulation() {
@@ -802,7 +804,7 @@ final class AppModel: ObservableObject {
                 let distance = Geo.distance(location.coordinate, camera.coordinate)
                 if distance <= alertDistance, Geo.isApproaching(user: location.coordinate, heading: currentHeading, target: camera.coordinate) {
                     let subtitle = camera.maxspeedKmh.map { "Limite \($0) km/h" } ?? "Controllo velocità"
-                    let candidate = (camera.id, "Autovelox", subtitle, distance, camera.maxspeedKmh, "camera.fill", camera.maxspeedKmh.map { "Attenzione, autovelox tra \(Int(distance.rounded())) metri, limite \($0) chilometri orari" } ?? "Attenzione, autovelox tra \(Int(distance.rounded())) metri")
+                    let candidate = (camera.id, "Autovelox", subtitle, distance, camera.maxspeedKmh, "camera.fill", camera.maxspeedKmh.map { "Attenzione, autovelox tra \(Int(distance.rounded())) metri, limite \($0) chilometri orari." } ?? "Attenzione, autovelox tra \(Int(distance.rounded())) metri.")
                     if best == nil || distance < best!.distance {
                         best = candidate
                     }
@@ -813,7 +815,7 @@ final class AppModel: ObservableObject {
         for report in reportStore.reports {
             let distance = Geo.distance(location.coordinate, report.coordinate)
             if distance <= alertDistance, Geo.isApproaching(user: location.coordinate, heading: currentHeading, target: report.coordinate) {
-                let spoken = "\(report.kind.spokenAlert) tra \(Int(distance.rounded())) metri"
+                let spoken = "\(report.kind.spokenAlert) tra \(Int(distance.rounded())) metri."
                 let candidate = (report.id.uuidString, report.kind.title, Formatters.distance(distance), distance, report.maxspeedKmh, report.kind.symbolName, spoken)
                 if best == nil || distance < best!.distance {
                     best = candidate
