@@ -1,0 +1,98 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-native/**"
+      - ".github/workflows/build-unsigned-ipa.yml"
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_26*.app | head -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Install XcodeGen 2.49.1
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c
+          unzip -o /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          if [ -x /tmp/xcodegen-dist/xcodegen/bin/xcodegen ]; then
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp /tmp/xcodegen-dist/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+            if [ -d /tmp/xcodegen-dist/xcodegen/share/xcodegen ]; then
+              sudo cp -R /tmp/xcodegen-dist/xcodegen/share/xcodegen /usr/local/share/xcodegen
+            fi
+          elif [ -x /tmp/xcodegen-dist/bin/xcodegen ]; then
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp /tmp/xcodegen-dist/bin/xcodegen /usr/local/bin/xcodegen
+            if [ -d /tmp/xcodegen-dist/share/xcodegen ]; then
+              sudo cp -R /tmp/xcodegen-dist/share/xcodegen /usr/local/share/xcodegen
+            fi
+          else
+            echo "Unexpected XcodeGen archive layout:"
+            find /tmp/xcodegen-dist -maxdepth 4 -type f -o -type d
+            exit 1
+          fi
+          sudo chmod +x /usr/local/bin/xcodegen
+          xcodegen --version
+
+      - name: Generate Xcode project
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Build unsigned Release for iOS
+        run: |
+          xcodebuild \
+            -project ios-native/GpsNav.xcodeproj \
+            -scheme GpsNav \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios-native/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ENTITLEMENTS="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="ios-native/build/Build/Products/Release-iphoneos/GpsNav.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "GpsNav.app not found at $APP_PATH"
+            find ios-native/build/Build/Products -maxdepth 3 -type d -name "*.app" || true
+            exit 1
+          fi
+          rm -rf Payload ios-native/GpsNav-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/GpsNav.app
+          zip -r ios-native/GpsNav-unsigned.ipa Payload
+          ls -lh ios-native/GpsNav-unsigned.ipa
+
+      - name: Upload IPA artifact
+        id: upload_ipa
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: GpsNav-unsigned-ipa
+          path: ios-native/GpsNav-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Retry IPA artifact upload
+        if: steps.upload_ipa.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GpsNav-unsigned-ipa
+          path: ios-native/GpsNav-unsigned.ipa
+          if-no-files-found: error

@@ -1,0 +1,7 @@
+.DS_Store
+ios-native/GpsNav.xcodeproj/
+ios-native/build/
+ios-native/GpsNav-unsigned.ipa
+Payload/
+*.xcuserstate
+xcuserdata/
