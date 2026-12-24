@@ -3,22 +3,25 @@ import CoreLocation
 import Foundation
 import MapKit
 
+@MainActor
 final class SearchService: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
     @Published var query: String = ""
     @Published var suggestions: [SearchSuggestion] = []
     @Published var isSearching = false
     @Published var errorMessage: String?
+    @Published var emptyMessage: String?
 
     private let completer = MKLocalSearchCompleter()
     private var region = MKCoordinateRegion(
         center: CLLocationCoordinate2D(latitude: 41.9028, longitude: 12.4964),
-        span: MKCoordinateSpan(latitudeDelta: 0.2, longitudeDelta: 0.2)
+        span: MKCoordinateSpan(latitudeDelta: 0.25, longitudeDelta: 0.25)
     )
 
     override init() {
         super.init()
         completer.delegate = self
         completer.resultTypes = [.address, .pointOfInterest, .query]
+        completer.region = region
     }
 
     func updateRegion(_ region: MKCoordinateRegion) {
@@ -26,9 +29,19 @@ final class SearchService: NSObject, ObservableObject, MKLocalSearchCompleterDel
         completer.region = region
     }
 
+    func bias(to coordinate: CLLocationCoordinate2D) {
+        let biased = MKCoordinateRegion(
+            center: coordinate,
+            latitudinalMeters: 18_000,
+            longitudinalMeters: 18_000
+        )
+        updateRegion(biased)
+    }
+
     func updateQuery(_ text: String) {
         query = text
         errorMessage = nil
+        emptyMessage = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             suggestions = []
@@ -45,8 +58,14 @@ final class SearchService: NSObject, ObservableObject, MKLocalSearchCompleterDel
                 id: "\(completion.title)|\(completion.subtitle)",
                 title: completion.title,
                 subtitle: completion.subtitle,
+                symbolName: Self.symbol(for: completion.title + " " + completion.subtitle),
                 completion: completion
             )
+        }
+        if suggestions.isEmpty, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            emptyMessage = "Nessun suggerimento. Premi Cerca per una ricerca completa."
+        } else {
+            emptyMessage = nil
         }
     }
 
@@ -69,17 +88,29 @@ final class SearchService: NSObject, ObservableObject, MKLocalSearchCompleterDel
     }
 
     func search(query: String) async -> [PlaceSelection] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            emptyMessage = "Scrivi un indirizzo, una città o un luogo."
+            return []
+        }
         isSearching = true
+        errorMessage = nil
+        emptyMessage = nil
         defer { isSearching = false }
         let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = query
+        request.naturalLanguageQuery = trimmed
         request.region = region
         request.resultTypes = [.pointOfInterest, .address]
         do {
             let response = try await MKLocalSearch(request: request).start()
-            return response.mapItems.prefix(20).map(PlaceSelection.init(mapItem:))
+            let places = response.mapItems.prefix(20).map(PlaceSelection.init(mapItem:))
+            if places.isEmpty {
+                emptyMessage = "Nessun risultato per “\(trimmed)”."
+            }
+            return Array(places)
         } catch {
-            errorMessage = "Nessun risultato per “\(query)”."
+            errorMessage = "Nessun risultato per “\(trimmed)”."
+            emptyMessage = errorMessage
             return []
         }
     }
@@ -109,5 +140,18 @@ final class SearchService: NSObject, ObservableObject, MKLocalSearchCompleterDel
             errorMessage = "Impossibile aprire questo luogo."
             return nil
         }
+    }
+
+    private static func symbol(for text: String) -> String {
+        let value = text.lowercased()
+        if value.contains("benz") || value.contains("carbur") { return "fuelpump.fill" }
+        if value.contains("parch") { return "parkingsign" }
+        if value.contains("ristor") || value.contains("pizz") { return "fork.knife" }
+        if value.contains("bar") || value.contains("caff") { return "cup.and.saucer.fill" }
+        if value.contains("farm") { return "cross.case.fill" }
+        if value.contains("supermerc") || value.contains("market") { return "cart.fill" }
+        if value.contains("osped") { return "cross.fill" }
+        if value.contains("ricaric") { return "bolt.car.fill" }
+        return "mappin.circle.fill"
     }
 }

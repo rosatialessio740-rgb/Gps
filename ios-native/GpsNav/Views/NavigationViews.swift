@@ -8,11 +8,12 @@ struct ManeuverBanner: View {
             HStack(spacing: 14) {
                 Image(systemName: maneuver.symbolName)
                     .font(.system(size: 34, weight: .bold))
-                    .frame(width: 52, height: 52)
-                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .frame(width: 56, height: 56)
+                    .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Formatters.distance(maneuver.distanceMeters))
-                        .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .font(.system(size: 30, weight: .bold, design: .rounded))
+                        .monospacedDigit()
                     Text(maneuver.instruction)
                         .font(.headline)
                         .lineLimit(2)
@@ -27,17 +28,23 @@ struct ManeuverBanner: View {
             if let next = maneuver.nextInstruction, !next.isEmpty {
                 Text("Poi… \(next)")
                     .font(.subheadline.weight(.semibold))
-                    .opacity(0.9)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Color.white.opacity(0.12), in: Capsule())
             }
         }
         .foregroundStyle(.white)
         .padding(16)
         .background(
-            LinearGradient(colors: [Color(red: 0.05, green: 0.38, blue: 0.86), Color(red: 0.03, green: 0.24, blue: 0.62)], startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 22, style: .continuous)
+            LinearGradient(
+                colors: [Color(red: 0.05, green: 0.42, blue: 0.46), Color(red: 0.07, green: 0.22, blue: 0.48)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            ),
+            in: RoundedRectangle(cornerRadius: 24, style: .continuous)
         )
         .padding(.horizontal, 14)
-        .shadow(color: .black.opacity(0.18), radius: 12, y: 6)
+        .shadow(color: .black.opacity(0.2), radius: 14, y: 6)
     }
 }
 
@@ -45,11 +52,12 @@ struct NavigationCard: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(spacing: 14) {
+        VStack(spacing: 12) {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(Formatters.eta(after: model.remainingTime))
                         .font(.system(size: 28, weight: .bold, design: .rounded))
+                        .monospacedDigit()
                     Text("Arrivo")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -58,45 +66,61 @@ struct NavigationCard: View {
                 VStack(alignment: .trailing, spacing: 4) {
                     Text(Formatters.duration(model.remainingTime))
                         .font(.title3.bold())
+                        .monospacedDigit()
                     Text(Formatters.distance(model.remainingDistance))
                         .foregroundStyle(.secondary)
                 }
             }
 
-            HStack(spacing: 10) {
-                Button {
-                    model.cycleAudioMode()
-                } label: {
-                    Label(model.settings.audioMode.title, systemImage: model.settings.audioMode.symbolName)
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                }
-                .buttonStyle(.bordered)
-
-                Button {
+            HStack(spacing: 8) {
+                navButton(model.overviewMode ? "Riprendi" : "Panoramica", model.overviewMode ? "location.north.line.fill" : "map") {
                     model.toggleOverview()
-                } label: {
-                    Label(model.overviewMode ? "Riprendi" : "Panoramica", systemImage: "map")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-
-                Button(role: .destructive) {
-                    model.stopNavigation(arrived: false)
-                } label: {
-                    Text("Termina")
-                        .font(.subheadline.weight(.bold))
-                        .frame(maxWidth: .infinity)
+                navButton("Alternative", "arrow.triangle.branch") {
+                    model.refreshAlternatives()
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
+                navButton(model.settings.audioMode == .muted ? "Muto" : "Audio", model.settings.audioMode.symbolName) {
+                    model.cycleAudioMode()
+                }
+                navButton("Segnala", "exclamationmark.bubble.fill") {
+                    model.showReportPicker = true
+                }
             }
+
+            Button(role: .destructive) {
+                model.stopNavigation(arrived: false)
+            } label: {
+                Text("Termina")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.red)
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.white.opacity(0.2), lineWidth: 0.8)
+        )
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
+    }
+
+    private func navButton(_ title: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.headline)
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -150,11 +174,16 @@ struct RoutePreviewCard: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(choice.title)
+                                Text(choice.label)
                                     .font(.subheadline.weight(.semibold))
                                 Text("\(choice.durationText) · \(choice.distanceText) · arrivo \(choice.etaText)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                if let delta = choice.deltaText {
+                                    Text(delta)
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(.blue)
+                                }
                             }
                             Spacer()
                             if choice.id == model.selectedRouteIndex {
@@ -184,7 +213,11 @@ struct RoutePreviewCard: View {
             .disabled(model.routes.isEmpty || model.isCalculatingRoute)
         }
         .padding(16)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .stroke(Color.white.opacity(0.2), lineWidth: 0.8)
+        )
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
     }
@@ -195,16 +228,18 @@ struct SpeedometerView: View {
     let unit: String
     let limit: Int?
     let overLimit: Bool
+    var approachingCamera: Bool = false
 
     var body: some View {
         ZStack {
             Circle()
                 .fill(.ultraThinMaterial)
             Circle()
-                .stroke(overLimit ? Color.red : Color.blue, lineWidth: 6)
+                .stroke(ringColor, lineWidth: 6)
             VStack(spacing: 0) {
                 Text("\(speed)")
                     .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .monospacedDigit()
                     .foregroundStyle(overLimit ? .red : .primary)
                 Text(unit)
                     .font(.caption.weight(.semibold))
@@ -223,6 +258,12 @@ struct SpeedometerView: View {
         .shadow(color: .black.opacity(0.16), radius: 8, y: 3)
         .accessibilityLabel("Velocità \(speed) \(unit)")
     }
+
+    private var ringColor: Color {
+        if overLimit { return .red }
+        if approachingCamera { return .orange }
+        return .blue
+    }
 }
 
 struct ProximityAlertCard: View {
@@ -239,6 +280,7 @@ struct ProximityAlertCard: View {
                     .font(.headline)
                 Text("\(Formatters.distance(alert.distanceMeters)) · \(alert.subtitle)")
                     .font(.subheadline)
+                    .monospacedDigit()
             }
             Spacer()
             if let limit = alert.speedLimitKmh {
@@ -297,5 +339,50 @@ struct TripSummarySheet: View {
         .frame(maxWidth: .infinity)
         .padding()
         .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+}
+
+struct AlternativesSheet: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let offer = model.fasterRouteOffer {
+                    Section("Più veloce ora") {
+                        Button("Passa al percorso più veloce · \(offer.durationText)") {
+                            model.acceptFasterRoute()
+                        }
+                    }
+                }
+                Section("Percorsi") {
+                    ForEach(model.routes) { choice in
+                        Button {
+                            model.selectRoute(choice.id)
+                            model.showAlternativesSheet = false
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(choice.label)
+                                    .font(.headline)
+                                Text("\(choice.durationText) · \(choice.distanceText) · \(choice.etaText)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if let delta = choice.deltaText {
+                                    Text(delta)
+                                        .font(.caption2)
+                                        .foregroundStyle(.blue)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Percorsi alternativi")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Chiudi") { model.showAlternativesSheet = false }
+                }
+            }
+        }
     }
 }

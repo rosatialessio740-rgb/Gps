@@ -15,60 +15,38 @@ struct RootView: View {
                     ManeuverBanner(maneuver: maneuver)
                 }
 
+                if model.isRerouting {
+                    Text("Ricalcolo percorso…")
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.ultraThinMaterial, in: Capsule())
+                }
+
                 if let alert = model.proximityAlert {
                     ProximityAlertCard(alert: alert)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
 
-                Spacer()
-
-                HStack(alignment: .bottom) {
-                    SpeedometerView(
-                        speed: model.settings.speedUnit.displaySpeed(fromMetersPerSecond: model.currentSpeedMps),
-                        unit: model.settings.speedUnit.title,
-                        limit: model.nearbySpeedLimit.map { model.settings.speedUnit.displayLimit($0) },
-                        overLimit: model.isOverSpeedLimit
-                    )
-                    Spacer()
-                    VStack(spacing: 12) {
-                        RoundMapButton(symbol: "exclamationmark.bubble.fill", tint: .orange, label: "Segnala") {
-                            model.showReportPicker = true
-                        }
-                        RoundMapButton(symbol: model.followMode.symbolName, tint: .blue, label: model.followMode.accessibilityLabel) {
-                            if model.followMode == .free {
-                                model.recenter()
-                            } else {
-                                model.cycleFollowMode()
-                            }
-                        }
-                        Menu {
-                            ForEach(MapStyleOption.allCases) { style in
-                                Button(style.title) {
-                                    model.updateSettings { $0.mapStyle = style }
-                                }
-                            }
-                            Divider()
-                            ForEach(AppearanceOverride.allCases) { appearance in
-                                Button(appearance.title) {
-                                    model.updateSettings { $0.appearance = appearance }
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "square.3.layers.3d")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(width: 48, height: 48)
-                                .background(Color.indigo.gradient, in: Circle())
-                                .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
-                        }
-                        .accessibilityLabel("Stile mappa")
-                        RoundMapButton(symbol: "gearshape.fill", tint: .gray, label: "Impostazioni") {
-                            model.showSettings = true
-                        }
+                if let offer = model.fasterRouteOffer, model.phase == .navigating {
+                    Button {
+                        model.acceptFasterRoute()
+                    } label: {
+                        Text("Percorso più veloce · \(offer.durationText)")
+                            .font(.subheadline.weight(.semibold))
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.green.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.white)
                     }
                 }
-                .padding(.horizontal, 16)
-                .padding(.bottom, model.phase == .browsing ? 12 : 8)
+
+                Spacer(minLength: 0)
+                    .allowsHitTesting(false)
+
+                if !model.searchExpanded {
+                    bottomChrome
+                }
 
                 if model.phase == .routePreview {
                     RoutePreviewCard()
@@ -90,6 +68,10 @@ struct RootView: View {
         }
         .sheet(isPresented: $model.showReportPicker) {
             ReportPickerSheet()
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $model.showAlternativesSheet) {
+            AlternativesSheet()
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $model.selectedReport) { report in
@@ -120,6 +102,81 @@ struct RootView: View {
                     }
             }
         }
+    }
+
+    private var bottomChrome: some View {
+        HStack(alignment: .bottom) {
+            if model.phase != .routePreview {
+                SpeedometerView(
+                    speed: model.settings.speedUnit.displaySpeed(fromMetersPerSecond: model.currentSpeedMps),
+                    unit: model.settings.speedUnit.title,
+                    limit: model.nearbySpeedLimit.map { model.settings.speedUnit.displayLimit($0) },
+                    overLimit: model.isOverSpeedLimit,
+                    approachingCamera: model.proximityAlert?.speedLimitKmh != nil
+                )
+            }
+            Spacer()
+            if model.phase != .navigating {
+                VStack(spacing: 12) {
+                    RoundMapButton(symbol: model.followMode.symbolName, tint: .blue, label: model.followMode.accessibilityLabel) {
+                        if model.followMode == .free {
+                            model.recenter()
+                        } else {
+                            model.cycleFollowMode()
+                        }
+                    }
+                    RoundMapButton(
+                        symbol: model.followMode == .heading ? "view.3d" : "view.2d",
+                        tint: .indigo,
+                        label: "Camera 2D o 3D"
+                    ) {
+                        model.followMode = model.followMode == .heading ? .follow : .heading
+                        model.cameraEpoch += 1
+                    }
+                    Menu {
+                        ForEach(MapStyleOption.allCases) { style in
+                            Button(style.title) {
+                                model.updateSettings { $0.mapStyle = style }
+                            }
+                        }
+                        Divider()
+                        ForEach(AppearanceOverride.allCases) { appearance in
+                            Button(appearance.title) {
+                                model.updateSettings { $0.appearance = appearance }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "square.3.layers.3d")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 48, height: 48)
+                            .background(Color.indigo.gradient, in: Circle())
+                            .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+                    }
+                    .accessibilityLabel("Stile mappa")
+                    RoundMapButton(symbol: "gearshape.fill", tint: .gray, label: "Impostazioni") {
+                        model.showSettings = true
+                    }
+                    Button {
+                        model.showReportPicker = true
+                    } label: {
+                        VStack(spacing: 2) {
+                            Image(systemName: "exclamationmark.bubble.fill")
+                                .font(.title2.bold())
+                            Text("Segnala")
+                                .font(.caption2.weight(.bold))
+                        }
+                        .foregroundStyle(.white)
+                        .frame(width: 68, height: 68)
+                        .background(Color.orange.gradient, in: Circle())
+                        .shadow(color: .orange.opacity(0.35), radius: 10, y: 4)
+                    }
+                    .accessibilityLabel("Segnala")
+                }
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.bottom, model.phase == .browsing ? 12 : 8)
     }
 }
 

@@ -229,6 +229,7 @@ struct SearchSuggestion: Identifiable, Equatable {
     var id: String
     var title: String
     var subtitle: String
+    var symbolName: String
     var completion: MKLocalSearchCompletion?
 
     static func == (lhs: SearchSuggestion, rhs: SearchSuggestion) -> Bool {
@@ -240,14 +241,13 @@ struct RouteChoice: Identifiable {
     var id: Int
     var route: MKRoute
     var isPrimary: Bool
+    var label: String
+    var deltaText: String?
 
     var distanceText: String { Formatters.distance(route.distance) }
     var durationText: String { Formatters.duration(route.expectedTravelTime) }
     var etaText: String { Formatters.eta(after: route.expectedTravelTime) }
-    var title: String {
-        if isPrimary { return "Percorso consigliato" }
-        return "Alternativa \(id)"
-    }
+    var title: String { label }
 }
 
 struct ManeuverState: Equatable {
@@ -429,18 +429,22 @@ enum SearchCategory: String, CaseIterable, Identifiable {
     case coffee
     case pharmacy
     case supermarket
+    case hospital
+    case services
     case ev
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .fuel: return "Benzina"
-        case .parking: return "Parcheggio"
+        case .fuel: return "Benzinai"
+        case .parking: return "Parcheggi"
         case .restaurants: return "Ristoranti"
-        case .coffee: return "Caffè"
-        case .pharmacy: return "Farmacia"
-        case .supermarket: return "Supermercato"
+        case .coffee: return "Bar"
+        case .pharmacy: return "Farmacie"
+        case .supermarket: return "Supermercati"
+        case .hospital: return "Ospedali"
+        case .services: return "Autovelox"
         case .ev: return "Ricarica EV"
         }
     }
@@ -450,9 +454,11 @@ enum SearchCategory: String, CaseIterable, Identifiable {
         case .fuel: return "distributore benzina"
         case .parking: return "parcheggio"
         case .restaurants: return "ristoranti"
-        case .coffee: return "caffè"
+        case .coffee: return "bar caffè"
         case .pharmacy: return "farmacia"
         case .supermarket: return "supermercato"
+        case .hospital: return "ospedale"
+        case .services: return "autovelox"
         case .ev: return "ricarica auto elettriche"
         }
     }
@@ -465,8 +471,49 @@ enum SearchCategory: String, CaseIterable, Identifiable {
         case .coffee: return "cup.and.saucer.fill"
         case .pharmacy: return "cross.case.fill"
         case .supermarket: return "cart.fill"
+        case .hospital: return "cross.fill"
+        case .services: return "camera.fill"
         case .ev: return "bolt.car.fill"
         }
+    }
+
+    var tint: Color {
+        switch self {
+        case .fuel: return .orange
+        case .parking: return .blue
+        case .restaurants: return .red
+        case .coffee: return .brown
+        case .pharmacy: return .green
+        case .supermarket: return .mint
+        case .hospital: return .pink
+        case .services: return .orange
+        case .ev: return .teal
+        }
+    }
+}
+
+final class SearchResultAnnotation: NSObject, MKAnnotation {
+    let place: PlaceSelection
+    var coordinate: CLLocationCoordinate2D { place.coordinate }
+    var title: String? { place.name }
+    var subtitle: String? { place.subtitle }
+
+    init(place: PlaceSelection) {
+        self.place = place
+    }
+}
+
+final class RouteBadgeAnnotation: NSObject, MKAnnotation {
+    let routeIndex: Int
+    let coordinate: CLLocationCoordinate2D
+    let title: String?
+    let subtitle: String?
+
+    init(routeIndex: Int, coordinate: CLLocationCoordinate2D, title: String, subtitle: String?) {
+        self.routeIndex = routeIndex
+        self.coordinate = coordinate
+        self.title = title
+        self.subtitle = subtitle
     }
 }
 
@@ -509,7 +556,17 @@ final class ReportAnnotation: NSObject, MKAnnotation {
     }
 }
 
+enum RouteStrokeKind {
+    case remaining
+    case remainingCasing
+    case traveled
+    case traveledCasing
+    case alternative
+    case alternativeCasing
+}
+
 final class RoutePolyline: MKPolyline {
     var isPrimary: Bool = true
     var routeIndex: Int = 0
+    var kind: RouteStrokeKind = .remaining
 }

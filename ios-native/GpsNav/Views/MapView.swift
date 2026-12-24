@@ -14,7 +14,7 @@ struct MapView: UIViewRepresentable {
         mapView.delegate = context.coordinator
         mapView.showsUserLocation = true
         mapView.showsTraffic = true
-        mapView.showsCompass = true
+        mapView.showsCompass = false
         mapView.showsScale = true
         mapView.isRotateEnabled = true
         mapView.isPitchEnabled = true
@@ -34,6 +34,7 @@ struct MapView: UIViewRepresentable {
         context.coordinator.model = model
         context.coordinator.applyStyle(on: mapView, model: model)
         context.coordinator.syncOverlays(on: mapView)
+        context.coordinator.syncProgress(on: mapView)
         context.coordinator.syncAnnotations(on: mapView)
         context.coordinator.updateCamera(on: mapView)
     }
@@ -43,10 +44,15 @@ struct MapView: UIViewRepresentable {
         var model: AppModel
         weak var mapView: MKMapView?
         private var lastOverlayEpoch = -1
+        private var lastProgressEpoch = -1
         private var lastAnnotationSignature = ""
         private var lastCameraEpoch = -1
         private var lastStyleKey = ""
-        private var isProgrammaticChange = false
+        private var progressOverlays: [MKOverlay] = []
+
+        init(model: AppModel) {
+            self.model = model
+        }
 
         func applyStyle(on mapView: MKMapView, model: AppModel) {
             let key = "\(model.settings.mapStyle.rawValue)-\(model.settings.appearance.rawValue)"
@@ -62,10 +68,6 @@ struct MapView: UIViewRepresentable {
             }
             mapView.overrideUserInterfaceStyle = model.settings.appearance.userInterfaceStyle
             mapView.showsTraffic = model.settings.mapStyle != .satellite
-        }
-
-        init(model: AppModel) {
-            self.model = model
         }
 
         @objc func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -95,15 +97,28 @@ struct MapView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if let polyline = overlay as? RoutePolyline {
                 let renderer = MKPolylineRenderer(polyline: polyline)
-                if polyline.isPrimary {
-                    renderer.strokeColor = UIColor(red: 0.04, green: 0.48, blue: 0.96, alpha: 1)
-                    renderer.lineWidth = model.phase == .navigating ? 9 : 7
-                } else {
-                    renderer.strokeColor = UIColor(red: 0.45, green: 0.62, blue: 0.86, alpha: 0.85)
-                    renderer.lineWidth = 5
-                }
                 renderer.lineJoin = .round
                 renderer.lineCap = .round
+                switch polyline.kind {
+                case .traveledCasing:
+                    renderer.strokeColor = UIColor.systemGray
+                    renderer.lineWidth = 11
+                case .traveled:
+                    renderer.strokeColor = UIColor.systemGray2
+                    renderer.lineWidth = 7
+                case .remainingCasing:
+                    renderer.strokeColor = UIColor(red: 0.02, green: 0.28, blue: 0.62, alpha: 1)
+                    renderer.lineWidth = model.phase == .navigating ? 12 : 10
+                case .remaining:
+                    renderer.strokeColor = UIColor(red: 0.10, green: 0.62, blue: 0.98, alpha: 1)
+                    renderer.lineWidth = model.phase == .navigating ? 8 : 6.5
+                case .alternativeCasing:
+                    renderer.strokeColor = UIColor.systemGray3
+                    renderer.lineWidth = 8
+                case .alternative:
+                    renderer.strokeColor = UIColor(red: 0.55, green: 0.68, blue: 0.86, alpha: 0.9)
+                    renderer.lineWidth = 5
+                }
                 return renderer
             }
             return MKOverlayRenderer(overlay: overlay)
@@ -118,6 +133,26 @@ struct MapView: UIViewRepresentable {
                 view.annotation = destination
                 view.markerTintColor = UIColor(red: 0.90, green: 0.18, blue: 0.22, alpha: 1)
                 view.glyphImage = UIImage(systemName: "flag.fill")
+                view.canShowCallout = true
+                return view
+            }
+
+            if let result = annotation as? SearchResultAnnotation {
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: "search") as? MKMarkerAnnotationView
+                    ?? MKMarkerAnnotationView(annotation: result, reuseIdentifier: "search")
+                view.annotation = result
+                view.markerTintColor = UIColor.systemBlue
+                view.glyphImage = UIImage(systemName: "mappin")
+                view.canShowCallout = true
+                return view
+            }
+
+            if let badge = annotation as? RouteBadgeAnnotation {
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: "badge") as? MKMarkerAnnotationView
+                    ?? MKMarkerAnnotationView(annotation: badge, reuseIdentifier: "badge")
+                view.annotation = badge
+                view.markerTintColor = badge.routeIndex == model.selectedRouteIndex ? UIColor.systemBlue : UIColor.systemGray
+                view.glyphText = badge.title
                 view.canShowCallout = true
                 return view
             }
@@ -151,9 +186,19 @@ struct MapView: UIViewRepresentable {
             }
             if let destination = view.annotation as? DestinationAnnotation {
                 Task { @MainActor in
-                    if let place = self.model.selectedPlace, place.name == destination.title {
+                    if self.model.selectedPlace != nil {
                         self.model.showPlaceSheet = true
                     }
+                }
+            }
+            if let result = view.annotation as? SearchResultAnnotation {
+                Task { @MainActor in
+                    self.model.present(result.place)
+                }
+            }
+            if let badge = view.annotation as? RouteBadgeAnnotation {
+                Task { @MainActor in
+                    self.model.selectRoute(badge.routeIndex)
                 }
             }
         }
@@ -161,20 +206,52 @@ struct MapView: UIViewRepresentable {
         func syncOverlays(on mapView: MKMapView) {
             guard lastOverlayEpoch != model.overlayEpoch else { return }
             lastOverlayEpoch = model.overlayEpoch
+            lastProgressEpoch = -1
             mapView.removeOverlays(mapView.overlays)
+            progressOverlays = []
 
-            if model.phase == .navigating, let route = model.selectedRoute ?? model.routes.first?.route {
-                let polyline = RoutePolyline(points: route.polyline.points(), count: route.polyline.pointCount)
-                polyline.isPrimary = true
-                polyline.routeIndex = 0
-                mapView.addOverlay(polyline, level: .aboveRoads)
+            if model.phase == .navigating {
+                addAlternativeOverlays(on: mapView, includeSelected: false)
+                syncProgress(on: mapView)
             } else {
                 for choice in model.routes.reversed() {
-                    let polyline = RoutePolyline(points: choice.route.polyline.points(), count: choice.route.polyline.pointCount)
-                    polyline.isPrimary = choice.id == model.selectedRouteIndex
-                    polyline.routeIndex = choice.id
-                    mapView.addOverlay(polyline, level: .aboveRoads)
+                    let selected = choice.id == model.selectedRouteIndex
+                    addRoute(
+                        choice.route.polyline,
+                        kind: selected ? .remaining : .alternative,
+                        casing: selected ? .remainingCasing : .alternativeCasing,
+                        index: choice.id,
+                        primary: selected,
+                        on: mapView
+                    )
                 }
+            }
+        }
+
+        func syncProgress(on mapView: MKMapView) {
+            guard model.phase == .navigating else { return }
+            guard lastProgressEpoch != model.progressEpoch else { return }
+            lastProgressEpoch = model.progressEpoch
+            if !progressOverlays.isEmpty {
+                mapView.removeOverlays(progressOverlays)
+                progressOverlays = []
+            }
+            if let traveled = makePolyline(model.traveledPath, kind: .traveledCasing, index: 0, primary: true) {
+                mapView.addOverlay(traveled, level: .aboveRoads)
+                progressOverlays.append(traveled)
+            }
+            if let traveled = makePolyline(model.traveledPath, kind: .traveled, index: 0, primary: true) {
+                mapView.addOverlay(traveled, level: .aboveRoads)
+                progressOverlays.append(traveled)
+            }
+            let remaining = model.remainingPath.isEmpty ? model.selectedRoute.map { Geo.coordinates(of: $0.polyline) } ?? [] : model.remainingPath
+            if let casing = makePolyline(remaining, kind: .remainingCasing, index: 0, primary: true) {
+                mapView.addOverlay(casing, level: .aboveRoads)
+                progressOverlays.append(casing)
+            }
+            if let line = makePolyline(remaining, kind: .remaining, index: 0, primary: true) {
+                mapView.addOverlay(line, level: .aboveRoads)
+                progressOverlays.append(line)
             }
         }
 
@@ -189,6 +266,24 @@ struct MapView: UIViewRepresentable {
             if let place = model.selectedPlace {
                 mapView.addAnnotation(DestinationAnnotation(place: place))
             }
+            if model.searchExpanded || !model.categoryResults.isEmpty {
+                mapView.addAnnotations(model.categoryResults.map(SearchResultAnnotation.init(place:)))
+            }
+            if model.phase != .navigating {
+                for choice in model.routes {
+                    let path = Geo.coordinates(of: choice.route.polyline)
+                    if let mid = Geo.midpoint(of: path) {
+                        mapView.addAnnotation(
+                            RouteBadgeAnnotation(
+                                routeIndex: choice.id,
+                                coordinate: mid,
+                                title: choice.durationText,
+                                subtitle: choice.deltaText ?? choice.label
+                            )
+                        )
+                    }
+                }
+            }
             if model.settings.loadOSMCameras {
                 mapView.addAnnotations(model.cameras.map(CameraAnnotation.init(camera:)))
             }
@@ -199,11 +294,10 @@ struct MapView: UIViewRepresentable {
             if model.phase == .routePreview || model.overviewMode, let route = model.selectedRoute {
                 if lastCameraEpoch != model.cameraEpoch {
                     lastCameraEpoch = model.cameraEpoch
-                    isProgrammaticChange = true
                     let rect = route.polyline.boundingMapRect
                     mapView.setVisibleMapRect(
                         rect,
-                        edgePadding: UIEdgeInsets(top: 160, left: 40, bottom: 280, right: 40),
+                        edgePadding: UIEdgeInsets(top: 170, left: 36, bottom: 300, right: 36),
                         animated: true
                     )
                 }
@@ -212,9 +306,7 @@ struct MapView: UIViewRepresentable {
 
             guard lastCameraEpoch != model.cameraEpoch else { return }
             lastCameraEpoch = model.cameraEpoch
-
             guard let location = model.currentLocation else { return }
-            isProgrammaticChange = true
 
             switch model.followMode {
             case .free:
@@ -231,19 +323,66 @@ struct MapView: UIViewRepresentable {
                 let heading = model.currentHeading ?? mapView.camera.heading
                 let camera = MKMapCamera(
                     lookingAtCenter: location.coordinate,
-                    fromDistance: model.phase == .navigating ? 650 : 900,
-                    pitch: 60,
+                    fromDistance: model.phase == .navigating ? 620 : 900,
+                    pitch: 58,
                     heading: heading
                 )
                 mapView.setCamera(camera, animated: true)
             }
         }
 
+        private func addAlternativeOverlays(on mapView: MKMapView, includeSelected: Bool) {
+            for choice in model.routes where includeSelected || choice.id != model.selectedRouteIndex {
+                addRoute(
+                    choice.route.polyline,
+                    kind: .alternative,
+                    casing: .alternativeCasing,
+                    index: choice.id,
+                    primary: false,
+                    on: mapView
+                )
+            }
+        }
+
+        private func addRoute(
+            _ polyline: MKPolyline,
+            kind: RouteStrokeKind,
+            casing: RouteStrokeKind,
+            index: Int,
+            primary: Bool,
+            on mapView: MKMapView
+        ) {
+            let coords = Geo.coordinates(of: polyline)
+            if let casingLine = makePolyline(coords, kind: casing, index: index, primary: primary) {
+                mapView.addOverlay(casingLine, level: .aboveRoads)
+            }
+            if let line = makePolyline(coords, kind: kind, index: index, primary: primary) {
+                mapView.addOverlay(line, level: .aboveRoads)
+            }
+        }
+
+        private func makePolyline(
+            _ coordinates: [CLLocationCoordinate2D],
+            kind: RouteStrokeKind,
+            index: Int,
+            primary: Bool
+        ) -> RoutePolyline? {
+            guard coordinates.count >= 2 else { return nil }
+            var coords = coordinates
+            let polyline = RoutePolyline(coordinates: &coords, count: coords.count)
+            polyline.kind = kind
+            polyline.routeIndex = index
+            polyline.isPrimary = primary
+            return polyline
+        }
+
         private func annotationSignature() -> String {
             let destination = model.selectedPlace?.id ?? "-"
             let cameras = model.settings.loadOSMCameras ? model.cameras.map(\.id).joined(separator: ",") : ""
             let reports = model.reportStore.reports.map(\.id.uuidString).joined(separator: ",")
-            return "\(destination)|\(cameras)|\(reports)|\(model.overlayEpoch)"
+            let results = model.categoryResults.map(\.id).joined(separator: ",")
+            let badges = model.routes.map { "\($0.id)-\($0.durationText)" }.joined(separator: ",")
+            return "\(destination)|\(cameras)|\(reports)|\(results)|\(badges)|\(model.overlayEpoch)|\(model.searchExpanded)"
         }
     }
 }

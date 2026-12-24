@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     @Published var showPlaceSheet = false
     @Published var showSettings = false
     @Published var showReportPicker = false
+    @Published var showAlternativesSheet = false
     @Published var selectedReport: RoadReport?
     @Published var searchExpanded = false
     @Published var categoryResults: [PlaceSelection] = []
@@ -35,7 +36,12 @@ final class AppModel: ObservableObject {
     )
     @Published var cameraEpoch = 0
     @Published var overlayEpoch = 0
+    @Published var progressEpoch = 0
     @Published var statusMessage: String?
+    @Published var isRerouting = false
+    @Published var traveledPath: [CLLocationCoordinate2D] = []
+    @Published var remainingPath: [CLLocationCoordinate2D] = []
+    @Published var fasterRouteOffer: RouteChoice?
 
     let locationService = LocationService()
     let searchService = SearchService()
@@ -50,6 +56,8 @@ final class AppModel: ObservableObject {
     private var stepPaths: [[CLLocationCoordinate2D]] = []
     private var currentStepIndex = 0
     private var lastRerouteAt: Date = .distantPast
+    private var offRouteSince: Date?
+    private var snapIndex = 0
     private var announcedManeuverKeys = Set<String>()
     private var spokenHazards = Set<String>()
     private var tripStartedAt: Date?
@@ -60,8 +68,8 @@ final class AppModel: ObservableObject {
     private var simulationDistance: CLLocationDistance = 0
     private var simulatedLocation: CLLocation?
     private var simulatedHeading: CLLocationDirection = 0
-    private var lastCameraFetchRegion: MKCoordinateRegion?
     private var proximityTimer: Timer?
+    private var lastAlternativeCheckAt: Date = .distantPast
 
     var currentLocation: CLLocation? {
         simulatedLocation ?? locationService.location
@@ -152,26 +160,42 @@ final class AppModel: ObservableObject {
 
     func recenter() {
         if followMode == .free {
-            followMode = .follow
+            followMode = phase == .navigating ? .heading : .follow
         }
         cameraEpoch += 1
     }
 
     func expandSearch() {
         searchExpanded = true
-        categoryResults = []
+        if let coordinate = currentLocation?.coordinate {
+            searchService.bias(to: coordinate)
+        }
     }
 
     func collapseSearch() {
         searchExpanded = false
         searchService.updateQuery("")
         categoryResults = []
+        overlayEpoch += 1
     }
 
     func selectSuggestion(_ suggestion: SearchSuggestion) {
         Task {
             if let place = await searchService.resolve(suggestion) {
                 present(place)
+            } else if searchService.errorMessage == nil {
+                statusMessage = "Luogo non trovato."
+            }
+        }
+    }
+
+    func submitSearch() {
+        Task {
+            searchExpanded = true
+            categoryResults = await searchService.search(query: searchService.query)
+            overlayEpoch += 1
+            if categoryResults.isEmpty, searchService.errorMessage == nil, searchService.emptyMessage == nil {
+                searchService.emptyMessage = "Nessun risultato. Prova con un altro nome o indirizzo."
             }
         }
     }
@@ -179,7 +203,19 @@ final class AppModel: ObservableObject {
     func searchCategory(_ category: SearchCategory) {
         Task {
             searchExpanded = true
-            categoryResults = await searchService.search(query: category.query)
+            searchService.updateQuery("")
+            if category == .services {
+                categoryResults = nearbyCameraPlaces()
+                if categoryResults.isEmpty {
+                    searchService.emptyMessage = "Nessun autovelox in zona. Avvicinati o attiva il caricamento OSM."
+                }
+            } else {
+                if let coordinate = currentLocation?.coordinate {
+                    searchService.bias(to: coordinate)
+                }
+                categoryResults = await searchService.search(query: category.query)
+            }
+            overlayEpoch += 1
         }
     }
 
@@ -190,6 +226,14 @@ final class AppModel: ObservableObject {
         rememberRecent(place)
         overlayEpoch += 1
         cameraEpoch += 1
+    }
+
+    func navigateDirectly(to place: PlaceSelection) {
+        selectedPlace = place
+        showPlaceSheet = false
+        searchExpanded = false
+        rememberRecent(place)
+        Task { await calculateRoutes(to: place) }
     }
 
     func handleLongPress(_ coordinate: CLLocationCoordinate2D) {
@@ -208,6 +252,16 @@ final class AppModel: ObservableObject {
             )
         }
         Persistence.saveFavorites(favorites)
+    }
+
+    func removeFavorite(_ place: SavedPlace) {
+        favorites.removeAll { $0.id == place.id }
+        Persistence.saveFavorites(favorites)
+    }
+
+    func removeRecent(_ place: SavedPlace) {
+        recents.removeAll { $0.id == place.id }
+        Persistence.saveRecents(recents)
     }
 
     func isFavorite(_ place: PlaceSelection) -> Bool {
@@ -263,10 +317,8 @@ final class AppModel: ObservableObject {
                 avoidTolls: settings.avoidTolls,
                 avoidHighways: settings.avoidHighways
             )
-            routes = calculated.enumerated().map { index, route in
-                RouteChoice(id: index, route: route, isPrimary: index == 0)
-            }
-            selectedRouteIndex = 0
+            routes = RouteService.labeledChoices(from: calculated)
+            selectedRouteIndex = routes.first?.id ?? 0
             overlayEpoch += 1
             cameraEpoch += 1
         } catch {
@@ -280,14 +332,14 @@ final class AppModel: ObservableObject {
         selectedRouteIndex = index
         overlayEpoch += 1
         cameraEpoch += 1
+        if phase == .navigating, let choice = routes.first(where: { $0.id == index }) {
+            applyNavigationRoute(choice.route, announce: true)
+        }
     }
 
     func startNavigation() {
-        guard let route = selectedRoute, let place = selectedPlace else { return }
-        navigationRoute = route
-        routePath = Geo.coordinates(of: route.polyline)
-        stepPaths = route.steps.map { Geo.coordinates(of: $0.polyline) }
-        currentStepIndex = min(1, max(0, route.steps.count - 1))
+        guard let route = selectedRoute, selectedPlace != nil else { return }
+        applyNavigationRoute(route, announce: false)
         announcedManeuverKeys = []
         spokenHazards = []
         remainingDistance = route.distance
@@ -306,10 +358,11 @@ final class AppModel: ObservableObject {
         speakGuidance(start: true)
         if settings.simulationMode {
             startSimulation()
+        } else if let location = currentLocation {
+            updateRouteProgress(with: location)
         }
         cameraEpoch += 1
         overlayEpoch += 1
-        _ = place
     }
 
     func stopNavigation(arrived: Bool) {
@@ -338,6 +391,10 @@ final class AppModel: ObservableObject {
         voiceService.deactivateSession()
         navigationRoute = nil
         routes = []
+        traveledPath = []
+        remainingPath = []
+        fasterRouteOffer = nil
+        showAlternativesSheet = false
         overlayEpoch += 1
         cameraEpoch += 1
     }
@@ -386,7 +443,11 @@ final class AppModel: ObservableObject {
 
     func mapRegionDidChange(_ region: MKCoordinateRegion) {
         mapRegion = region
-        searchService.updateRegion(region)
+        if let coordinate = currentLocation?.coordinate {
+            searchService.bias(to: coordinate)
+        } else {
+            searchService.updateRegion(region)
+        }
         if settings.loadOSMCameras {
             Task { await refreshCameras(force: false) }
         }
@@ -396,6 +457,20 @@ final class AppModel: ObservableObject {
         if followMode != .free {
             followMode = .free
         }
+    }
+
+    func refreshAlternatives() {
+        Task { await checkFasterRoutes(force: true) }
+    }
+
+    func acceptFasterRoute() {
+        guard let offer = fasterRouteOffer else { return }
+        applyNavigationRoute(offer.route, announce: true)
+        if let index = routes.firstIndex(where: { abs($0.route.expectedTravelTime - offer.route.expectedTravelTime) < 1 }) {
+            selectedRouteIndex = routes[index].id
+        }
+        fasterRouteOffer = nil
+        showAlternativesSheet = false
     }
 
     private func bind() {
@@ -431,6 +506,7 @@ final class AppModel: ObservableObject {
     private func handleLocation(_ location: CLLocation?) {
         guard simulatedLocation == nil else { return }
         guard let location else { return }
+        searchService.bias(to: location.coordinate)
         if followMode != .free {
             cameraEpoch += 1
         }
@@ -453,10 +529,8 @@ final class AppModel: ObservableObject {
     }
 
     private func updateNavigationProgress(with location: CLLocation) {
-        guard let route = navigationRoute else { return }
-        remainingDistance = Geo.remainingDistance(from: location.coordinate, path: routePath)
-        let fraction = route.distance > 0 ? remainingDistance / route.distance : 0
-        remainingTime = max(0, route.expectedTravelTime * fraction)
+        guard navigationRoute != nil else { return }
+        updateRouteProgress(with: location)
         advanceStepIfNeeded(location: location)
         updateManeuver()
         announceManeuverIfNeeded()
@@ -466,15 +540,50 @@ final class AppModel: ObservableObject {
             return
         }
 
-        let offRoute = Geo.distanceToPath(location.coordinate, path: routePath)
-        if offRoute > 55, Date().timeIntervalSince(lastRerouteAt) > 8, !settings.simulationMode {
-            lastRerouteAt = Date()
-            Task { await reroute(from: location.coordinate) }
+        evaluateOffRoute(location)
+        if Date().timeIntervalSince(lastAlternativeCheckAt) > 50 {
+            lastAlternativeCheckAt = Date()
+            Task { await checkFasterRoutes(force: false) }
+        }
+    }
+
+    private func updateRouteProgress(with location: CLLocation) {
+        let snap = Geo.snap(location.coordinate, path: routePath, minimumIndex: snapIndex)
+        snapIndex = max(snapIndex, snap.segmentIndex)
+        remainingDistance = snap.remainingDistance
+        if let route = navigationRoute, route.distance > 0 {
+            remainingTime = max(0, route.expectedTravelTime * (snap.remainingDistance / route.distance))
+        }
+        let split = Geo.split(path: routePath, snap: snap)
+        traveledPath = split.traveled
+        remainingPath = split.remaining
+        progressEpoch += 1
+    }
+
+    private func evaluateOffRoute(_ location: CLLocation) {
+        guard !settings.simulationMode else { return }
+        let accuracy = location.horizontalAccuracy
+        if accuracy > 0, accuracy > 65 { return }
+        let snap = Geo.snap(location.coordinate, path: routePath, minimumIndex: snapIndex)
+        let threshold: CLLocationDistance = 48
+        if snap.distanceFromRoute > threshold {
+            if offRouteSince == nil {
+                offRouteSince = Date()
+            }
+            let elapsed = Date().timeIntervalSince(offRouteSince ?? Date())
+            if elapsed >= 1.6, Date().timeIntervalSince(lastRerouteAt) > 6 {
+                lastRerouteAt = Date()
+                offRouteSince = nil
+                Task { await reroute(from: location.coordinate) }
+            }
+        } else if snap.distanceFromRoute < 28 {
+            offRouteSince = nil
         }
     }
 
     private func reroute(from coordinate: CLLocationCoordinate2D) async {
         guard let place = selectedPlace else { return }
+        isRerouting = true
         voiceService.speak("Ricalcolo del percorso.", interrupt: true)
         do {
             let destination = place.mapItem ?? MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
@@ -485,19 +594,69 @@ final class AppModel: ObservableObject {
                 avoidTolls: settings.avoidTolls,
                 avoidHighways: settings.avoidHighways
             )
-            guard let route = calculated.first else { return }
-            navigationRoute = route
-            routePath = Geo.coordinates(of: route.polyline)
-            stepPaths = route.steps.map { Geo.coordinates(of: $0.polyline) }
-            currentStepIndex = min(1, max(0, route.steps.count - 1))
-            announcedManeuverKeys = []
-            routes = [RouteChoice(id: 0, route: route, isPrimary: true)]
-            selectedRouteIndex = 0
-            overlayEpoch += 1
-            updateManeuver()
-            speakGuidance(start: true)
+            routes = RouteService.labeledChoices(from: calculated)
+            guard let preferred = RouteService.preferredRoute(from: calculated) else { return }
+            selectedRouteIndex = routes.first(where: { abs($0.route.expectedTravelTime - preferred.expectedTravelTime) < 1 })?.id ?? 0
+            applyNavigationRoute(preferred, announce: true)
         } catch {
             statusMessage = "Ricalcolo non riuscito. Continua sul percorso."
+        }
+        isRerouting = false
+    }
+
+    private func checkFasterRoutes(force: Bool) async {
+        guard phase == .navigating, let place = selectedPlace, let location = currentLocation else { return }
+        do {
+            let destination = place.mapItem ?? MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
+            destination.name = place.name
+            let calculated = try await RouteService.calculate(
+                from: location.coordinate,
+                to: destination,
+                avoidTolls: settings.avoidTolls,
+                avoidHighways: settings.avoidHighways
+            )
+            let labeled = RouteService.labeledChoices(from: calculated)
+            routes = labeled
+            overlayEpoch += 1
+            if let fastest = labeled.first, remainingTime - fastest.route.expectedTravelTime > 90 {
+                fasterRouteOffer = fastest
+                if force {
+                    showAlternativesSheet = true
+                } else {
+                    statusMessage = "Trovato un percorso più veloce"
+                }
+            } else if force {
+                showAlternativesSheet = true
+            }
+        } catch {
+            if force {
+                statusMessage = "Impossibile aggiornare i percorsi alternativi."
+            }
+        }
+    }
+
+    private func applyNavigationRoute(_ route: MKRoute, announce: Bool) {
+        navigationRoute = route
+        routePath = Geo.coordinates(of: route.polyline)
+        stepPaths = route.steps.map { Geo.coordinates(of: $0.polyline) }
+        currentStepIndex = min(1, max(0, route.steps.count - 1))
+        snapIndex = 0
+        announcedManeuverKeys = []
+        remainingDistance = route.distance
+        remainingTime = route.expectedTravelTime
+        traveledPath = []
+        remainingPath = routePath
+        overlayEpoch += 1
+        progressEpoch += 1
+        updateManeuver()
+        if announce {
+            speakGuidance(start: true)
+        }
+        if let location = currentLocation {
+            updateRouteProgress(with: location)
+        }
+        if settings.simulationMode, phase == .navigating {
+            startSimulation()
         }
     }
 
@@ -675,6 +834,24 @@ final class AppModel: ObservableObject {
         let fetched = await cameraService.fetchIfNeeded(around: mapRegion, force: force)
         cameras = fetched
         overlayEpoch += 1
+    }
+
+    private func nearbyCameraPlaces() -> [PlaceSelection] {
+        let origin = currentLocation?.coordinate ?? mapRegion.center
+        return cameras
+            .map { camera in
+                (
+                    PlaceSelection(
+                        name: camera.maxspeedKmh.map { "Autovelox · \($0) km/h" } ?? "Autovelox",
+                        subtitle: "Controllo velocità",
+                        coordinate: camera.coordinate
+                    ),
+                    Geo.distance(origin, camera.coordinate)
+                )
+            }
+            .sorted { $0.1 < $1.1 }
+            .prefix(20)
+            .map(\.0)
     }
 
     private func rememberRecent(_ place: PlaceSelection) {

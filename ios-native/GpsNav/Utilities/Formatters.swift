@@ -41,4 +41,17 @@ enum Formatters {
     static func speed(_ metersPerSecond: CLLocationSpeed, unit: SpeedUnit) -> String {
         "\(unit.displaySpeed(fromMetersPerSecond: metersPerSecond)) \(unit.title)"
     }
+
+    static func deltaDuration(_ interval: TimeInterval) -> String {
+        let minutes = Int((interval / 60).rounded())
+        if minutes == 0 { return "stesso tempo" }
+        if minutes > 0 { return "+\(minutes) min" }
+        return "\(minutes) min"
+    }
+
+    static func deltaDistance(_ meters: CLLocationDistance) -> String {
+        if abs(meters) < 50 { return "stessa distanza" }
+        let sign = meters > 0 ? "+" : "-"
+        return sign + distance(abs(meters))
+    }
 }
