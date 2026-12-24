@@ -13,17 +13,17 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26-intel
     timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Select latest Xcode
+      - name: Select latest Xcode 26
         run: |
-          XCODE_APP="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)"
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
           if [ -z "$XCODE_APP" ]; then
-            echo "No Xcode installation found"
+            echo "No Xcode 26 installation found"
             ls -d /Applications/Xcode*.app || true
             exit 1
           fi
