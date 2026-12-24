@@ -23,6 +23,13 @@ targets:
         excludes:
           - Info.plist
           - "**/.DS_Store"
+          - Resources
+          - Resources/**
+      - path: GpsNav/Resources/VoicePacks
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - sdk: Compression.framework
     settings:
       base:
         PRODUCT_NAME: GpsNav

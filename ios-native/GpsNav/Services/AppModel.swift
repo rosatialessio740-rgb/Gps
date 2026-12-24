@@ -410,9 +410,11 @@ final class AppModel: ObservableObject {
         UIApplication.shared.isIdleTimerDisabled = false
         locationService.setNavigating(false)
         if arrived {
-            voiceService.speak("Hai raggiunto la destinazione. Buon arrivo.", interrupt: true)
+            voiceService.speakClips(["arrived"], fallbackText: "Sei arrivato a destinazione. Buon arrivo!", interrupt: true)
+            voiceService.requestDeactivateWhenIdle()
+        } else {
+            voiceService.deactivateSession()
         }
-        voiceService.deactivateSession()
         navigationRoute = nil
         routes = []
         traveledPath = []
@@ -609,7 +611,7 @@ final class AppModel: ObservableObject {
     private func reroute(from coordinate: CLLocationCoordinate2D) async {
         guard let place = selectedPlace else { return }
         isRerouting = true
-        voiceService.speak("Ricalcolo il percorso più veloce.", interrupt: true)
+        voiceService.speakClips(["rerouting"], fallbackText: "Ricalcolo il percorso più veloce.", interrupt: true)
         do {
             let destination = place.mapItem ?? MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
             destination.name = place.name
@@ -722,18 +724,27 @@ final class AppModel: ObservableObject {
     private func speakGuidance(start: Bool) {
         guard settings.audioMode.allowsVoice, settings.voiceGuidanceEnabled, let maneuver else { return }
         if start {
-            voiceService.speak("Navigazione avviata. \(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)", interrupt: true)
+            let clips = VoiceClipMapper.startClips(instruction: maneuver.instruction, distanceMeters: maneuver.distanceMeters)
+            voiceService.speakClips(
+                clips,
+                fallbackText: "Tutto pronto, partiamo! \(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)",
+                interrupt: true
+            )
         }
     }
 
     private func announceManeuverIfNeeded() {
         guard settings.audioMode.allowsVoice, settings.voiceGuidanceEnabled, let maneuver else { return }
-        let thresholds: [CLLocationDistance] = [800, 300, 80]
+        let thresholds: [CLLocationDistance] = [1000, 500, 200, 80]
         for threshold in thresholds where maneuver.distanceMeters <= threshold + 25 && maneuver.distanceMeters > threshold - 40 {
             let key = "\(currentStepIndex)-\(Int(threshold))"
             if !announcedManeuverKeys.contains(key) {
                 announcedManeuverKeys.insert(key)
-                voiceService.speak("\(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)")
+                let clips = VoiceClipMapper.maneuverClips(instruction: maneuver.instruction, distanceMeters: maneuver.distanceMeters)
+                voiceService.speakClips(
+                    clips,
+                    fallbackText: "\(spokenDistance(maneuver.distanceMeters)), \(maneuver.instruction)"
+                )
             }
         }
     }
@@ -797,14 +808,14 @@ final class AppModel: ObservableObject {
         reportStore.prune()
         guard let location = currentLocation else { return }
         let alertDistance = CLLocationDistance(settings.alertDistanceMeters)
-        var best: (id: String, title: String, subtitle: String, distance: CLLocationDistance, limit: Int?, symbol: String, spoken: String)?
+        var best: (id: String, title: String, subtitle: String, distance: CLLocationDistance, limit: Int?, symbol: String, spoken: String, clip: String)?
 
         if settings.loadOSMCameras {
             for camera in cameras {
                 let distance = Geo.distance(location.coordinate, camera.coordinate)
                 if distance <= alertDistance, Geo.isApproaching(user: location.coordinate, heading: currentHeading, target: camera.coordinate) {
                     let subtitle = camera.maxspeedKmh.map { "Limite \($0) km/h" } ?? "Controllo velocità"
-                    let candidate = (camera.id, "Autovelox", subtitle, distance, camera.maxspeedKmh, "camera.fill", camera.maxspeedKmh.map { "Attenzione, autovelox tra \(Int(distance.rounded())) metri, limite \($0) chilometri orari." } ?? "Attenzione, autovelox tra \(Int(distance.rounded())) metri.")
+                    let candidate = (camera.id, "Autovelox", subtitle, distance, camera.maxspeedKmh, "camera.fill", camera.maxspeedKmh.map { "Attenzione, autovelox tra \(Int(distance.rounded())) metri, limite \($0) chilometri orari." } ?? "Attenzione, autovelox tra \(Int(distance.rounded())) metri.", "alert_speedcam")
                     if best == nil || distance < best!.distance {
                         best = candidate
                     }
@@ -816,7 +827,7 @@ final class AppModel: ObservableObject {
             let distance = Geo.distance(location.coordinate, report.coordinate)
             if distance <= alertDistance, Geo.isApproaching(user: location.coordinate, heading: currentHeading, target: report.coordinate) {
                 let spoken = "\(report.kind.spokenAlert) tra \(Int(distance.rounded())) metri."
-                let candidate = (report.id.uuidString, report.kind.title, Formatters.distance(distance), distance, report.maxspeedKmh, report.kind.symbolName, spoken)
+                let candidate = (report.id.uuidString, report.kind.title, Formatters.distance(distance), distance, report.maxspeedKmh, report.kind.symbolName, spoken, report.kind.voiceClipId)
                 if best == nil || distance < best!.distance {
                     best = candidate
                 }
@@ -839,7 +850,7 @@ final class AppModel: ObservableObject {
                 if settings.audioMode.allowsAlerts {
                     voiceService.playAlertSound()
                     if settings.audioMode != .muted {
-                        voiceService.speak(best.spoken, interrupt: true)
+                        voiceService.speakClips([best.clip], fallbackText: best.spoken, interrupt: true)
                     }
                 }
             }
@@ -878,6 +889,32 @@ final class AppModel: ObservableObject {
             .sorted { $0.1 < $1.1 }
             .prefix(20)
             .map(\.0)
+    }
+
+    func importVoicePack(from urls: [URL]) {
+        do {
+            let pack = try VoicePackStore.importPack(from: urls)
+            updateSettings { settings in
+                settings.customVoicePacks.removeAll { $0.id == pack.id }
+                settings.customVoicePacks.append(pack)
+                settings.voicePackId = pack.id
+                settings.useSystemVoice = false
+            }
+            statusMessage = "Pacchetto voce importato: \(pack.name)"
+            voiceService.preview(packId: pack.id)
+        } catch {
+            statusMessage = (error as? LocalizedError)?.errorDescription ?? "Importazione del pacchetto voce non riuscita."
+        }
+    }
+
+    func deleteCustomVoicePack(_ pack: CustomVoicePack) {
+        VoicePackStore.deleteCustomPack(pack)
+        updateSettings { settings in
+            settings.customVoicePacks.removeAll { $0.id == pack.id }
+            if settings.voicePackId == pack.id {
+                settings.voicePackId = "isabella"
+            }
+        }
     }
 
     private func rememberRecent(_ place: PlaceSelection) {

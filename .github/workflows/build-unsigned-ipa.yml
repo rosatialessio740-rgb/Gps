@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - "ios-native/**"
+      - "scripts/**"
       - ".github/workflows/build-unsigned-ipa.yml"
 
 concurrency:
@@ -60,6 +61,37 @@ jobs:
           sudo chmod +x /usr/local/bin/xcodegen
           xcodegen --version
 
+      - name: Generate neural Italian voice packs
+        run: |
+          python3 -m pip install --user edge-tts || python3 -m pip install edge-tts
+          export PATH="$HOME/Library/Python/3.9/bin:$HOME/Library/Python/3.10/bin:$HOME/Library/Python/3.11/bin:$HOME/Library/Python/3.12/bin:$HOME/Library/Python/3.13/bin:$PATH"
+          python3 scripts/generate_voice_packs.py --force || python3 scripts/generate_voice_packs.py --verify-only
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("ios-native/GpsNav/Resources/VoicePacks")
+          packs = ["isabella", "elsa", "diego"]
+          clips = [
+              "start", "arrived", "rerouting", "keep_straight", "turn_left", "turn_right",
+              "slight_left", "slight_right", "sharp_left", "sharp_right", "keep_left", "keep_right",
+              "uturn", "roundabout_1", "roundabout_2", "roundabout_3", "roundabout_4",
+              "roundabout_generic", "exit_highway", "merge", "in_50m", "in_100m", "in_200m",
+              "in_300m", "in_500m", "in_1km", "alert_speedcam", "alert_police", "alert_accident",
+              "alert_roadwork", "alert_hazard", "alert_traffic", "preview",
+          ]
+          missing = []
+          for pack in packs:
+              for clip in clips:
+                  path = root / pack / f"{clip}.mp3"
+                  if not path.is_file() or path.stat().st_size <= 1024:
+                      missing.append(str(path))
+          if missing:
+              print("Missing or tiny voice clips:")
+              for item in missing:
+                  print(f"  {item}")
+              raise SystemExit(1)
+          print(f"Verified {len(packs) * len(clips)} voice clips > 1KB")
+          PY
+
       - name: Generate Xcode project
         working-directory: ios-native
         run: xcodegen generate
@@ -88,6 +120,20 @@ jobs:
             find ios-native/build/Build/Products -maxdepth 3 -type d -name "*.app" || true
             exit 1
           fi
+          VOICE_COUNT="$(find "$APP_PATH/VoicePacks" -name '*.mp3' | wc -l | tr -d ' ')"
+          echo "Bundled voice clips: $VOICE_COUNT"
+          if [ "$VOICE_COUNT" != "99" ]; then
+            echo "Expected 99 MP3 files inside GpsNav.app/VoicePacks/"
+            find "$APP_PATH" -name '*.mp3' | head -n 120 || true
+            ls -la "$APP_PATH" || true
+            exit 1
+          fi
+          for pack in isabella elsa diego; do
+            if [ ! -f "$APP_PATH/VoicePacks/$pack/preview.mp3" ]; then
+              echo "Missing $APP_PATH/VoicePacks/$pack/preview.mp3"
+              exit 1
+            fi
+          done
           rm -rf Payload ios-native/GpsNav-unsigned.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/GpsNav.app

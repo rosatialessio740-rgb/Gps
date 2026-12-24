@@ -1,8 +1,19 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.dismiss) private var dismiss
+    @State private var showVoiceImporter = false
+    @State private var importError: String?
+
+    private var voiceImportTypes: [UTType] {
+        var types: [UTType] = [.zip, .folder, .mp3, .wav, .mpeg4Audio, .audio]
+        if let m4a = UTType(filenameExtension: "m4a") {
+            types.append(m4a)
+        }
+        return types
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,34 +58,100 @@ struct SettingsView: View {
                 }
 
                 Section("Voce di guida") {
-                    Picker("Stile", selection: Binding(
-                        get: { model.settings.voiceStyle },
-                        set: { value in model.updateSettings { $0.voiceStyle = value } }
-                    )) {
-                        ForEach(VoiceStyle.allCases) { style in
-                            Text(style.title).tag(style)
+                    ForEach(BundledVoicePack.all) { pack in
+                        voicePackRow(
+                            title: pack.title,
+                            subtitle: pack.subtitle,
+                            selected: !model.settings.useSystemVoice && model.settings.voicePackId == pack.id,
+                            preview: {
+                                model.updateSettings {
+                                    $0.voicePackId = pack.id
+                                    $0.useSystemVoice = false
+                                }
+                                model.voiceService.preview(packId: pack.id)
+                            },
+                            select: {
+                                model.updateSettings {
+                                    $0.voicePackId = pack.id
+                                    $0.useSystemVoice = false
+                                }
+                            }
+                        )
+                    }
+
+                    ForEach(model.settings.customVoicePacks) { pack in
+                        voicePackRow(
+                            title: pack.name,
+                            subtitle: "Pacchetto importato",
+                            selected: !model.settings.useSystemVoice && model.settings.voicePackId == pack.id,
+                            preview: {
+                                model.updateSettings {
+                                    $0.voicePackId = pack.id
+                                    $0.useSystemVoice = false
+                                }
+                                model.voiceService.preview(packId: pack.id)
+                            },
+                            select: {
+                                model.updateSettings {
+                                    $0.voicePackId = pack.id
+                                    $0.useSystemVoice = false
+                                }
+                            }
+                        )
+                        Button("Elimina \(pack.name)", role: .destructive) {
+                            model.deleteCustomVoicePack(pack)
                         }
                     }
 
-                    Picker("Voce", selection: Binding(
-                        get: { model.settings.voiceIdentifier ?? "" },
-                        set: { value in
-                            model.updateSettings { $0.voiceIdentifier = value.isEmpty ? nil : value }
-                        }
-                    )) {
-                        Text("Auto (Migliore)").tag("")
-                        ForEach(model.voiceService.italianVoices()) { voice in
-                            Text("\(voice.name) · \(voice.qualityTitle)").tag(voice.id)
-                        }
+                    Button("Importa pacchetto voce (.zip / audio)") {
+                        showVoiceImporter = true
                     }
 
-                    Button("Prova voce") {
-                        model.voiceService.apply(settings: model.settings)
-                        model.voiceService.preview()
-                    }
+                    Text("Puoi importare uno ZIP o una cartella con clip come turn_left.mp3, start.mp3 e alert_speedcam.mp3.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
 
-                    if !model.voiceService.hasHighQualityItalianVoice() {
-                        Text("Per una voce più calda e naturale, scarica Federica o Alice in Impostazioni > Accessibilità > Contenuto letto ad alta voce > Voci > Italiano, scegliendo Avanzata o Premium.")
+                    if let importError {
+                        Text(importError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                }
+
+                Section("Voce di sistema iOS") {
+                    Toggle("Usa la voce di sistema iOS", isOn: Binding(
+                        get: { model.settings.useSystemVoice },
+                        set: { value in model.updateSettings { $0.useSystemVoice = value } }
+                    ))
+
+                    if model.settings.useSystemVoice {
+                        Picker("Stile", selection: Binding(
+                            get: { model.settings.voiceStyle },
+                            set: { value in model.updateSettings { $0.voiceStyle = value } }
+                        )) {
+                            ForEach(VoiceStyle.allCases) { style in
+                                Text(style.title).tag(style)
+                            }
+                        }
+
+                        Picker("Voce", selection: Binding(
+                            get: { model.settings.voiceIdentifier ?? "" },
+                            set: { value in
+                                model.updateSettings { $0.voiceIdentifier = value.isEmpty ? nil : value }
+                            }
+                        )) {
+                            Text("Auto (Migliore)").tag("")
+                            ForEach(model.voiceService.italianVoices()) { voice in
+                                Text("\(voice.name) · \(voice.qualityTitle)").tag(voice.id)
+                            }
+                        }
+
+                        Button("Prova voce di sistema") {
+                            model.voiceService.apply(settings: model.settings)
+                            model.voiceService.preview(packId: nil)
+                        }
+
+                        Text("La voce di sistema è opzionale. Le voci Isabella, Elsa e Diego usano clip neurali umane e restano il default.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
@@ -122,6 +199,19 @@ struct SettingsView: View {
             .navigationTitle("Impostazioni")
             .scrollDismissesKeyboard(.interactively)
             .keyboardDoneToolbar()
+            .fileImporter(
+                isPresented: $showVoiceImporter,
+                allowedContentTypes: voiceImportTypes,
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    importError = nil
+                    model.importVoicePack(from: urls)
+                case .failure:
+                    importError = "Importazione annullata o non riuscita."
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Fine") {
@@ -131,6 +221,37 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func voicePackRow(
+        title: String,
+        subtitle: String,
+        selected: Bool,
+        preview: @escaping () -> Void,
+        select: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 12) {
+            Button(action: select) {
+                HStack(spacing: 12) {
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.primary)
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button("Prova", action: preview)
+                .buttonStyle(.bordered)
+        }
+        .padding(.vertical, 4)
     }
 }
 

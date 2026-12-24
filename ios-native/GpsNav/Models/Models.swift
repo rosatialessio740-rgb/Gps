@@ -377,6 +377,10 @@ enum ReportKind: String, Codable, CaseIterable, Identifiable {
         case .fog: return "Attenzione, nebbia"
         }
     }
+
+    var voiceClipId: String {
+        VoiceClipMapper.alertClip(for: self)
+    }
 }
 
 struct RoadReport: Identifiable, Codable, Equatable, Hashable {
@@ -420,6 +424,9 @@ struct AppSettings: Codable, Equatable {
     var simulationMode: Bool = false
     var voiceIdentifier: String? = nil
     var voiceStyle: VoiceStyle = .relaxing
+    var voicePackId: String = "isabella"
+    var useSystemVoice: Bool = false
+    var customVoicePacks: [CustomVoicePack] = []
 
     static let alertDistanceOptions = [300, 500, 800, 1000]
 
@@ -439,6 +446,9 @@ struct AppSettings: Codable, Equatable {
         simulationMode = try container.decodeIfPresent(Bool.self, forKey: .simulationMode) ?? false
         voiceIdentifier = try container.decodeIfPresent(String.self, forKey: .voiceIdentifier)
         voiceStyle = try container.decodeIfPresent(VoiceStyle.self, forKey: .voiceStyle) ?? .relaxing
+        voicePackId = try container.decodeIfPresent(String.self, forKey: .voicePackId) ?? "isabella"
+        useSystemVoice = try container.decodeIfPresent(Bool.self, forKey: .useSystemVoice) ?? false
+        customVoicePacks = try container.decodeIfPresent([CustomVoicePack].self, forKey: .customVoicePacks) ?? []
     }
 }
 
