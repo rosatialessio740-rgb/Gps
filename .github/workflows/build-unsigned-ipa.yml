@@ -11,6 +11,9 @@ concurrency:
   group: build-unsigned-ipa-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-26-intel
@@ -107,3 +110,15 @@ jobs:
           name: GpsNav-unsigned-ipa
           path: ios-native/GpsNav-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish raw IPA release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-unsigned-ipa >/dev/null 2>&1; then
+            gh release upload latest-unsigned-ipa ios-native/GpsNav-unsigned.ipa --clobber
+            gh release edit latest-unsigned-ipa --target "${{ github.sha }}" --prerelease
+          else
+            gh release create latest-unsigned-ipa ios-native/GpsNav-unsigned.ipa --target "${{ github.sha }}" --title "GpsNav Unsigned IPA (Latest)" --notes "Unsigned iOS IPA built automatically by GitHub Actions." --prerelease
+          fi
+          echo "Direct IPA URL: https://github.com/${{ github.repository }}/releases/download/latest-unsigned-ipa/GpsNav-unsigned.ipa"
