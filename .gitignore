@@ -2,6 +2,7 @@
 ios-native/GpsNav.xcodeproj/
 ios-native/build/
 ios-native/GpsNav-unsigned.ipa
+ios-native/xcodebuild.log
 Payload/
 *.xcuserstate
 xcuserdata/

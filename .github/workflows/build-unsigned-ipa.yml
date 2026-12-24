@@ -17,10 +17,16 @@ jobs:
 
       - name: Select Xcode 26
         run: |
-          XCODE_APP=$(ls -d /Applications/Xcode_26*.app | head -n 1)
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "No Xcode 26 installation found"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
           echo "Using $XCODE_APP"
-          sudo xcode-select -s "$XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
+          xcodebuild -showsdks
 
       - name: Install XcodeGen 2.49.1
         run: |
@@ -53,6 +59,7 @@ jobs:
 
       - name: Build unsigned Release for iOS
         run: |
+          set -o pipefail
           xcodebuild \
             -project ios-native/GpsNav.xcodeproj \
             -scheme GpsNav \
@@ -64,7 +71,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_ENTITLEMENTS="" \
-            build
+            build | tee ios-native/xcodebuild.log
 
       - name: Package unsigned IPA
         run: |
