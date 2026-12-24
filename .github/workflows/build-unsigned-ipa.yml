@@ -63,9 +63,10 @@ jobs:
 
       - name: Generate neural Italian voice packs
         run: |
-          python3 -m pip install --user edge-tts || python3 -m pip install edge-tts
-          export PATH="$HOME/Library/Python/3.9/bin:$HOME/Library/Python/3.10/bin:$HOME/Library/Python/3.11/bin:$HOME/Library/Python/3.12/bin:$HOME/Library/Python/3.13/bin:$PATH"
-          python3 scripts/generate_voice_packs.py --force || python3 scripts/generate_voice_packs.py --verify-only
+          python3 -m venv "$RUNNER_TEMP/edge-tts-venv"
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" -m pip install edge-tts
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" scripts/generate_voice_packs.py --force || python3 scripts/generate_voice_packs.py --verify-only
           python3 - <<'PY'
           from pathlib import Path
           root = Path("ios-native/GpsNav/Resources/VoicePacks")
