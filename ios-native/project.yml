@@ -28,8 +28,6 @@ targets:
       - path: GpsNav/Resources/VoicePacks
         type: folder
         buildPhase: resources
-    dependencies:
-      - sdk: Compression.framework
     settings:
       base:
         PRODUCT_NAME: GpsNav
@@ -50,3 +48,4 @@ targets:
         SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         ENABLE_PREVIEWS: NO
         SWIFT_EMIT_LOC_STRINGS: YES
+        OTHER_LDFLAGS: "$(inherited) -lcompression"
