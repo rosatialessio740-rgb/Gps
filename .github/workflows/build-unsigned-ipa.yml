@@ -1,0 +1,171 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "ios-native/**"
+      - "scripts/**"
+      - ".github/workflows/build-unsigned-ipa.yml"
+
+concurrency:
+  group: build-unsigned-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode 26
+        run: |
+          XCODE_APP="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "$XCODE_APP" ]; then
+            echo "No Xcode 26 installation found"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen 2.49.1
+        run: |
+          curl -fsSL -o /tmp/xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  /tmp/xcodegen.zip" | shasum -a 256 -c
+          unzip -o /tmp/xcodegen.zip -d /tmp/xcodegen-dist
+          if [ -x /tmp/xcodegen-dist/xcodegen/bin/xcodegen ]; then
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp /tmp/xcodegen-dist/xcodegen/bin/xcodegen /usr/local/bin/xcodegen
+            if [ -d /tmp/xcodegen-dist/xcodegen/share/xcodegen ]; then
+              sudo cp -R /tmp/xcodegen-dist/xcodegen/share/xcodegen /usr/local/share/xcodegen
+            fi
+          elif [ -x /tmp/xcodegen-dist/bin/xcodegen ]; then
+            sudo mkdir -p /usr/local/bin /usr/local/share
+            sudo cp /tmp/xcodegen-dist/bin/xcodegen /usr/local/bin/xcodegen
+            if [ -d /tmp/xcodegen-dist/share/xcodegen ]; then
+              sudo cp -R /tmp/xcodegen-dist/share/xcodegen /usr/local/share/xcodegen
+            fi
+          else
+            echo "Unexpected XcodeGen archive layout:"
+            find /tmp/xcodegen-dist -maxdepth 4 -type f -o -type d
+            exit 1
+          fi
+          sudo chmod +x /usr/local/bin/xcodegen
+          xcodegen --version
+
+      - name: Generate neural Italian voice packs
+        run: |
+          python3 -m venv "$RUNNER_TEMP/edge-tts-venv"
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" -m pip install --upgrade pip
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" -m pip install edge-tts
+          "$RUNNER_TEMP/edge-tts-venv/bin/python" scripts/generate_voice_packs.py --force || python3 scripts/generate_voice_packs.py --verify-only
+          python3 - <<'PY'
+          from pathlib import Path
+          root = Path("ios-native/GpsNav/Resources/VoicePacks")
+          packs = ["isabella", "elsa", "diego"]
+          clips = [
+              "start", "arrived", "rerouting", "keep_straight", "turn_left", "turn_right",
+              "slight_left", "slight_right", "sharp_left", "sharp_right", "keep_left", "keep_right",
+              "uturn", "roundabout_1", "roundabout_2", "roundabout_3", "roundabout_4",
+              "roundabout_generic", "exit_highway", "merge", "in_50m", "in_100m", "in_200m",
+              "in_300m", "in_500m", "in_1km", "alert_speedcam", "alert_police", "alert_accident",
+              "alert_roadwork", "alert_hazard", "alert_traffic", "preview",
+          ]
+          missing = []
+          for pack in packs:
+              for clip in clips:
+                  path = root / pack / f"{clip}.mp3"
+                  if not path.is_file() or path.stat().st_size <= 1024:
+                      missing.append(str(path))
+          if missing:
+              print("Missing or tiny voice clips:")
+              for item in missing:
+                  print(f"  {item}")
+              raise SystemExit(1)
+          print(f"Verified {len(packs) * len(clips)} voice clips > 1KB")
+          PY
+
+      - name: Generate Xcode project
+        working-directory: ios-native
+        run: xcodegen generate
+
+      - name: Build unsigned Release for iOS
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios-native/GpsNav.xcodeproj \
+            -scheme GpsNav \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios-native/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_ENTITLEMENTS="" \
+            build | tee ios-native/xcodebuild.log
+
+      - name: Package unsigned IPA
+        run: |
+          APP_PATH="ios-native/build/Build/Products/Release-iphoneos/GpsNav.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "GpsNav.app not found at $APP_PATH"
+            find ios-native/build/Build/Products -maxdepth 3 -type d -name "*.app" || true
+            exit 1
+          fi
+          VOICE_COUNT="$(find "$APP_PATH/VoicePacks" -name '*.mp3' | wc -l | tr -d ' ')"
+          echo "Bundled voice clips: $VOICE_COUNT"
+          if [ "$VOICE_COUNT" != "99" ]; then
+            echo "Expected 99 MP3 files inside GpsNav.app/VoicePacks/"
+            find "$APP_PATH" -name '*.mp3' | head -n 120 || true
+            ls -la "$APP_PATH" || true
+            exit 1
+          fi
+          for pack in isabella elsa diego; do
+            if [ ! -f "$APP_PATH/VoicePacks/$pack/preview.mp3" ]; then
+              echo "Missing $APP_PATH/VoicePacks/$pack/preview.mp3"
+              exit 1
+            fi
+          done
+          rm -rf Payload ios-native/GpsNav-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/GpsNav.app
+          zip -r ios-native/GpsNav-unsigned.ipa Payload
+          ls -lh ios-native/GpsNav-unsigned.ipa
+
+      - name: Upload IPA artifact
+        id: upload_ipa
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: GpsNav-unsigned-ipa
+          path: ios-native/GpsNav-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Retry IPA artifact upload
+        if: steps.upload_ipa.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: GpsNav-unsigned-ipa
+          path: ios-native/GpsNav-unsigned.ipa
+          if-no-files-found: error
+
+      - name: Publish raw IPA release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest-unsigned-ipa >/dev/null 2>&1; then
+            gh release upload latest-unsigned-ipa ios-native/GpsNav-unsigned.ipa --clobber
+            gh release edit latest-unsigned-ipa --target "${{ github.sha }}" --prerelease
+          else
+            gh release create latest-unsigned-ipa ios-native/GpsNav-unsigned.ipa --target "${{ github.sha }}" --title "GpsNav Unsigned IPA (Latest)" --notes "Unsigned iOS IPA built automatically by GitHub Actions." --prerelease
+          fi
+          echo "Direct IPA URL: https://github.com/${{ github.repository }}/releases/download/latest-unsigned-ipa/GpsNav-unsigned.ipa"
